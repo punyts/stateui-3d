@@ -605,6 +605,8 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
             graph.recompile();
         }
         const camera = currentCamera();
+        // A mesh's look bone turns toward the camera of this frame; a spring on it swings there in the frames after
+        if (graph.lookAt(camera.getWorldPosition(new Vector3()))) swingSprings();
         graph.fitBackground(aspect());
         webgl.render(graph.scene, camera);
         // G3.8: the proxies follow the nodes and the camera of this frame

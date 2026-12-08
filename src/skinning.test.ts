@@ -1,6 +1,6 @@
-import { BufferGeometry, Float32BufferAttribute } from 'three';
+import { BufferGeometry, Float32BufferAttribute, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { MeshSkin, readSkin, skinWeights } from './skinning.js';
+import { LOOK_MOST, MeshSkin, readLook, readSkin, skinWeights } from './skinning.js';
 
 /** A thin bar along +y from 0 to 2: a vertex at each height and side */
 function bar(): BufferGeometry {
@@ -149,5 +149,78 @@ describe('MeshSkin springs (V7 review)', () => {
 
         // Assert
         expect(positions(geometry).flat().every((n) => Number.isFinite(n) && Math.abs(n) < 10)).toBe(true);
+    });
+});
+
+describe('MeshSkin look', () => {
+    /** A head on a neck: the neck from the origin up to (0, 1, 0), and a nose at (0, 1, 1) that shows where it faces */
+    function head(): BufferGeometry {
+        const geometry = new BufferGeometry();
+        geometry.setAttribute('position', new Float32BufferAttribute([0, 0, 0, 0, 1, 0, 0, 1, 1], 3));
+        return geometry;
+    }
+    const NECK = { bones: { neck: { head: [0, 0, 0], tail: [0, 1, 0] } } };
+
+    it('should turn the look bone toward the target, its pose kept under the turn', () => {
+        // Arrange
+        const geometry = head();
+        const skin = new MeshSkin();
+        skin.set(geometry, NECK, {}, undefined, { bone: 'neck' });
+
+        // Act: the target is 30 degrees to the left (+x) of the front, level with the origin
+        const drawn = skin.aim(new Vector3(Math.sin(Math.PI / 6), 0, Math.cos(Math.PI / 6)));
+
+        // Assert: the nose turns 30 degrees about y
+        expect(drawn).toBe(true);
+        const nose = positions(geometry)[2]!;
+        expect(nose[0]).toBeCloseTo(0.5, 3);
+        expect(nose[1]).toBeCloseTo(1, 3);
+        expect(nose[2]).toBeCloseTo(Math.cos(Math.PI / 6), 3);
+    });
+
+    it('should turn at most `most` degrees each way, and draw nothing for a target that has not moved', () => {
+        // Arrange
+        const geometry = head();
+        const skin = new MeshSkin();
+        skin.set(geometry, NECK, {}, undefined, { bone: 'neck', most: 45 });
+
+        // Act: the target is straight to the side, then the same again
+        skin.aim(new Vector3(5, 0, 0));
+        const again = skin.aim(new Vector3(5, 0, 0));
+
+        // Assert
+        const nose = positions(geometry)[2]!;
+        expect(nose[0]).toBeCloseTo(Math.SQRT1_2, 3);
+        expect(nose[2]).toBeCloseTo(Math.SQRT1_2, 3);
+        expect(again).toBe(false);
+    });
+
+    it('should look down at a target below, and not at all without a look or for a bone the skin does not have', () => {
+        // Arrange
+        const below = head();
+        const plain = head();
+        const stray = head();
+        const skins = [new MeshSkin(), new MeshSkin(), new MeshSkin()];
+        skins[0]!.set(below, NECK, {}, undefined, { bone: 'neck' });
+        skins[1]!.set(plain, NECK, {}, undefined);
+        skins[2]!.set(stray, NECK, {}, undefined, { bone: 'tail' });
+
+        // Act: the target is 45 degrees below the front
+        const drawn = skins.map((skin) => skin.aim(new Vector3(0, -1, 1)));
+
+        // Assert: the nose dips 45 degrees about the neck's foot, from (0, 1, 1) to (0, 0, 1.414); the others stay at rest
+        expect(drawn).toEqual([true, false, false]);
+        expect(positions(below)[2]![1]).toBeCloseTo(0, 3);
+        expect(positions(below)[2]![2]).toBeCloseTo(Math.SQRT2, 3);
+        expect(positions(plain)[2]).toEqual([0, 1, 1]);
+        expect(positions(stray)[2]).toEqual([0, 1, 1]);
+    });
+
+    it('should read a look with a bone, keeping most between 0 and 180', () => {
+        // Act & Assert
+        expect(readLook({ bone: 'neck' })).toEqual({ bone: 'neck', most: LOOK_MOST });
+        expect(readLook({ bone: 'neck', most: 400 })).toEqual({ bone: 'neck', most: 180 });
+        expect(readLook({ most: 30 })).toBeUndefined();
+        expect(readLook(null)).toBeUndefined();
     });
 });

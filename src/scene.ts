@@ -1,5 +1,5 @@
 import { AmbientLight, Color, DirectionalLight, Fog, Group, HemisphereLight, MathUtils, Mesh, MeshStandardMaterial, OrthographicCamera, PerspectiveCamera, PointLight, Scene, SpotLight } from 'three';
-import type { Box3, BufferGeometry, Light, LightShadow, Material, Object3D, Texture } from 'three';
+import type { Box3, BufferGeometry, Light, LightShadow, Material, Object3D, Texture, Vector3 } from 'three';
 import { diffTrees, flattenTree } from './diff.js';
 import { environmentPreset, fogParams } from './environment.js';
 import { followGeometry, furParams, releaseFur, setFur } from './fur.js';
@@ -209,6 +209,22 @@ export class SceneGraph {
         let any = false;
         for (const skin of this.skins.values()) if (skin.swinging) any = skin.step(seconds) || any;
         this.follow();
+        return any;
+    }
+
+    /**
+     * Turns the `look` bone of each skinned mesh toward `camera`, a point in world space, and moves the groups that follow
+     * bones; true when a skin was drawn again (the camera moved)
+     */
+    lookAt(camera: Vector3): boolean {
+        let any = false;
+        for (const [path, skin] of this.skins) {
+            const object = this.entries.get(path)?.object;
+            if (object === undefined || !skin.looking) continue;
+            object.updateWorldMatrix(true, false);
+            any = skin.aim(object.worldToLocal(camera.clone())) || any;
+        }
+        if (any) this.follow();
         return any;
     }
 
@@ -611,7 +627,7 @@ export class SceneGraph {
         }
         const skin = current ?? new MeshSkin();
         this.skins.set(path, skin);
-        skin.set(object.geometry as BufferGeometry, properties.skin, properties.pose, properties.springs);
+        skin.set(object.geometry as BufferGeometry, properties.skin, properties.pose, properties.springs, properties.look);
         object.userData.skin = skin;
     }
 
@@ -671,7 +687,7 @@ export class SceneGraph {
                 }
                 // V7: a skinned mesh takes the new geometry's vertices as its rest
                 if (this.skins.has(tree.path)) this.apply(entry, 'skin');
-            } else if (name === 'skin' || name === 'pose' || name === 'springs') {
+            } else if (name === 'skin' || name === 'pose' || name === 'springs' || name === 'look') {
                 this.skin(entry, object);
             } else if (name === 'material') {
                 applyMaterial(object.material as MeshStandardMaterial, materialParams(value, this.resolve), this.convert);

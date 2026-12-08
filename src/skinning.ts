@@ -103,6 +103,25 @@ export function readSprings(value: JsonValue | undefined): ReadonlyMap<string, S
     );
 }
 
+/** How far a look turns a bone by default, left or right and up or down, in degrees */
+export const LOOK_MOST = 60;
+
+/** A mesh's `look`: the bone that turns toward the camera and how far it may turn each way, in degrees */
+export interface Look {
+    readonly bone: string;
+    readonly most: number;
+}
+
+/** The `look` of a mesh; undefined without a bone name. `most` is kept between 0 and 180 */
+export function readLook(value: JsonValue | undefined): Look | undefined {
+    if (!isRecord(value) || typeof value.bone !== 'string') return undefined;
+    const most = typeof value.most === 'number' && Number.isFinite(value.most) ? Math.max(0, Math.min(180, value.most)) : LOOK_MOST;
+    return { bone: value.bone, most };
+}
+
+/** A look's target is aimed at again only when it moves more than this, in the mesh's units */
+const LOOK_REST = 1e-4;
+
 /** The distance from a point to the segment from `a` to `b`, and where along it the point falls (0 at a, 1 at b, unclamped) */
 function segmentDistance(x: number, y: number, z: number, a: Vec3, b: Vec3): { distance: number; along: number } {
     const [ax, ay, az] = a;
@@ -198,8 +217,29 @@ export class MeshSkin {
 
     private moving = false;
 
-    /** Takes a mesh's `skin`, `pose` and `springs` and its geometry; draws the pose (springs where they were) */
-    set(geometry: BufferGeometry, skin: JsonValue | undefined, pose: JsonValue | undefined, springs: JsonValue | undefined): void {
+    private look: Look | undefined;
+    private target: Vector3 | undefined;
+
+    /** True when the mesh has a `look` whose bone the skin has: `aim` turns it */
+    get looking(): boolean {
+        const look = this.look;
+        return look !== undefined && this.bones.some((bone) => bone.name === look.bone);
+    }
+
+    /**
+     * Turns the look's bone toward `target`, a point in the mesh's own space (the camera), and draws; false when it has
+     * not moved since the last aim, so nothing is drawn
+     */
+    aim(target: Vector3): boolean {
+        if (!this.looking || (this.target !== undefined && this.target.distanceTo(target) <= LOOK_REST)) return false;
+        this.target = target.clone();
+        this.draw(0);
+        return true;
+    }
+
+    /** Takes a mesh's `skin`, `pose`, `springs` and `look` and its geometry; draws the pose (springs where they were) */
+    set(geometry: BufferGeometry, skin: JsonValue | undefined, pose: JsonValue | undefined, springs: JsonValue | undefined, look?: JsonValue): void {
+        this.look = readLook(look);
         const signature = JSON.stringify(skin ?? null);
         if (geometry !== this.geometry) {
             this.geometry = geometry;
@@ -256,6 +296,7 @@ export class MeshSkin {
             const angles = this.pose.get(bone.name);
             if (angles !== undefined) local.multiply(new Matrix4().makeRotationFromEuler(new Euler(angles[0] * DEGREES, angles[1] * DEGREES, angles[2] * DEGREES, 'XYZ')));
             const world = parent === undefined ? local : worlds[bone.parent]!.clone().multiply(local);
+            if (this.target !== undefined && this.look?.bone === bone.name) this.turnToward(world, this.target, this.look.most);
             const spring = this.springs.get(bone.name);
             if (spring !== undefined) moving = this.swing(bone, world, spring, seconds) || moving;
             worlds.push(world);
@@ -278,6 +319,22 @@ export class MeshSkin {
             sum.toArray(posed, vertex * 3);
         }
         this.write(posed);
+    }
+
+    /**
+     * Turns a posed bone about its head so the mesh's front (+z) would face `target`: a turn about y, then up or down, each
+     * at most `most` degrees, with no roll. The bone's own pose stays under the turn, and its children turn with it
+     */
+    private turnToward(world: Matrix4, target: Vector3, most: number): void {
+        const head = new Vector3().setFromMatrixPosition(world);
+        const to = target.clone().sub(head);
+        if (to.lengthSq() === 0) return;
+        const limit = most * DEGREES;
+        const clamp = (angle: number): number => Math.max(-limit, Math.min(limit, angle));
+        const yaw = clamp(Math.atan2(to.x, to.z));
+        const pitch = clamp(Math.atan2(-to.y, Math.hypot(to.x, to.z)));
+        const turn = new Matrix4().makeRotationFromEuler(new Euler(pitch, yaw, 0, 'YXZ'));
+        world.premultiply(new Matrix4().makeTranslation(head.x, head.y, head.z).multiply(turn).multiply(new Matrix4().makeTranslation(-head.x, -head.y, -head.z)));
     }
 
     /**

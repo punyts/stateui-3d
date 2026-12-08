@@ -56,6 +56,27 @@ describe('SceneGraph (Node, no WebGL)', () => {
         expect(own).toEqual([0, 2, 0]);
     });
 
+    it('should turn a mesh look bone toward the camera in the mesh space, and the group that follows it', () => {
+        // Arrange: a mesh at x 5, turned a quarter about y (its front +z faces world +x); a group 1 in front of the neck's tip
+        const scene = graph();
+        const skin = { bones: { neck: { head: [0, 0, 0], tail: [0, 1, 0] } } };
+        const dog = node('mesh', 'dog', { position: [5, 0, 0], rotation: [0, 90, 0], geometry: { kind: 'box' }, skin, look: { bone: 'neck' } });
+        const nose = node('group3d', 'nose', { position: [0, 1, 1], bone: { mesh: 'dog', name: 'neck' } });
+        scene.sync([dog, nose]);
+        const at = (): number[] => scene.objectOf('$.app.children.nose')!.getWorldPosition(new Vector3()).toArray().map((n) => Math.round(n * 1000) / 1000 + 0);
+        const before = at();
+
+        // Act: the camera is 30 degrees to the dog's left of its front: from (5, 0, 0), at x 5 + cos 30, z -sin 30
+        const moved = scene.lookAt(new Vector3(5 + Math.cos(Math.PI / 6), 0, -Math.sin(Math.PI / 6)));
+        const still = scene.lookAt(new Vector3(5 + Math.cos(Math.PI / 6), 0, -Math.sin(Math.PI / 6)));
+
+        // Assert: the nose turns 30 degrees toward it about the neck's foot
+        expect(before).toEqual([6, 1, 0]);
+        expect(moved).toBe(true);
+        expect(still).toBe(false);
+        expect(at()).toEqual([Math.round((5 + Math.cos(Math.PI / 6)) * 1000) / 1000, 1, -0.5]);
+    });
+
     it('should touch only the object whose position changed, keeping its geometry and material', () => {
         // Arrange
         const scene = graph();

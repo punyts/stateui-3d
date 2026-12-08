@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- **A bone looks at the camera.** A mesh's `look` (`{ bone, most }`) turns that bone of its `skin` toward the camera on
+  top of its pose, in every frame the camera moves: about y, then up or down, from the mesh's front (+z), each at most
+  `most` degrees (`LOOK_MOST`, 60), with no roll. Its children, the groups that follow them and a spring on the bone go
+  with it; the GLB export writes the pose without it. The runtime chunk gate rises by `LOOK_GZIP_BYTES` (366). Tests:
+  `src/skinning.test.ts` ("MeshSkin look"), `src/scene.test.ts` ("should turn a mesh look bone").
 - **A group follows a bone.** A `group3d` with `bone` (`{ mesh, name }`, a sibling mesh's key and a bone of its `skin`) is placed where the bone is posed: its own position, rotation and scale are in the mesh's space at rest, carried by the bone's skin matrix (`MeshSkin.boneMatrix`) and the mesh's transform after every sync and spring frame, set as the group's matrix, so its children move with the pose, keyframes and springs. Without `bone` it is in its own place again. It added 215 bytes gzipped to the runtime chunk, and the gate was raised by that (`BONE_FOLLOW_GZIP_BYTES`). Test: `src/scene.test.ts` ("should place a group with a bone where its sibling mesh poses the bone").
 - **Skin weights bend at a joint.** Fix: a child bone passes its weight to its parent for a vertex before its head and over the first `JOINT_BLEND` (30%) of its length, so a lifted leg no longer tears the chest. Test: `src/skinning.test.ts` ("should give a vertex before a child bone to its parent").
 - **repeat3d draws copies of different looks.** Copies of a row that differ in `geometry`, the rest of `material`,
