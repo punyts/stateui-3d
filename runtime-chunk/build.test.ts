@@ -26,7 +26,23 @@ const MESH_PICK_GZIP_BYTES = 1_932;
  * 2026-11-23; docs/design/stateui-mesh-editor.md, V3)
  */
 const MESH_MOVE_GZIP_BYTES = 1_014;
-const GZIP_LIMIT = Math.floor(G3_1_GZIP_BYTES * 1.15) + GIZMO_GZIP_BYTES + MESH_PICK_GZIP_BYTES + MESH_MOVE_GZIP_BYTES;
+/**
+ * What uvs on custom meshes, the bump map, and the keyframes and path animations added, measured when they were built:
+ * the gate was raised by it (owner, 2026-12-07; docs/design/stateui-mesh-editor.md, V7)
+ */
+const MAPS_MOTION_GZIP_BYTES = 1_306;
+/**
+ * What skinning a mesh by its skeleton and pose, with spring bones, added, measured when it was built: the gate was
+ * raised by it (owner, 2026-12-07; docs/design/stateui-mesh-editor.md, V7)
+ */
+const SKINNING_GZIP_BYTES = 1_763;
+/**
+ * What the sculpt stroke and the animated GLB export added, measured when they were built: the gate was raised by it
+ * (owner, 2026-12-07; docs/design/stateui-mesh-editor.md, V7)
+ */
+const SCULPT_EXPORT_GZIP_BYTES = 1_964;
+const GZIP_LIMIT =
+    Math.floor(G3_1_GZIP_BYTES * 1.15) + GIZMO_GZIP_BYTES + MESH_PICK_GZIP_BYTES + MESH_MOVE_GZIP_BYTES + MAPS_MOTION_GZIP_BYTES + SKINNING_GZIP_BYTES + SCULPT_EXPORT_GZIP_BYTES;
 
 describe('buildRuntimeChunk', () => {
     let dir: string;

@@ -3,7 +3,7 @@ import type { BufferGeometry, Group } from 'three';
 import { sameValue } from './diff.js';
 import { createGeometry, geometryParams } from './geometries.js';
 import { DEFAULT_MESH_COLOR, applyMaterial, materialParams } from './materials.js';
-import { mapSource } from './textures.js';
+import { asksForMaps, releaseMaterialMaps, setMaterialMaps } from './textures.js';
 import type { MapTextures } from './textures.js';
 import type { ColorResolver, JsonValue, Scene3dTree, Vector3Tuple } from './tree.js';
 
@@ -385,9 +385,10 @@ export class RepeatInstances {
             const params = geometryParams(geometry);
             this.geometry = createGeometry(params);
             if (params.kind === 'custom' && params.bad !== undefined) this.maps?.onIssue?.(`bad_face: ${params.bad}`);
-            // A custom geometry has no texture coordinates: the material is set again when it becomes or stops being one
-            if ((params.kind === 'custom') !== (this.shared.custom === true)) {
-                this.shared.custom = params.kind === 'custom';
+            // A custom geometry without uvs has no texture coordinates: the material is set again when that changes
+            const uvless = params.kind === 'custom' && params.uvs === undefined;
+            if (uvless !== (this.shared.custom === true)) {
+                this.shared.custom = uvless;
                 refresh = true;
             }
             this.shared.geometry = geometry === undefined ? undefined : (JSON.parse(JSON.stringify(geometry)) as JsonValue);
@@ -401,9 +402,9 @@ export class RepeatInstances {
         if (refresh || this.material === undefined || !sameValue(this.shared.material, material)) {
             this.material ??= new MeshStandardMaterial();
             applyMaterial(this.material, { ...materialParams(material, this.resolve), color: DEFAULT_MESH_COLOR }, this.convert);
-            const noUvs = this.shared.custom === true && mapSource(material).kind !== 'none';
-            if (noUvs) this.maps?.onIssue?.('no_uvs');
-            this.maps?.textures.set(this.maps.path, 'repeat3d', noUvs ? { ...(material as Record<string, JsonValue>), map: null } : material, this.material);
+            const uvless = this.shared.custom === true;
+            if (uvless && asksForMaps(material)) this.maps?.onIssue?.('no_uvs');
+            if (this.maps !== undefined) setMaterialMaps(this.maps.textures, this.maps.path, 'repeat3d', material, this.material, uvless);
             this.shared.material = material === undefined ? undefined : (JSON.parse(JSON.stringify(material)) as JsonValue);
         }
         if (this.mesh !== undefined) {
@@ -455,7 +456,7 @@ export class RepeatInstances {
         }
         this.geometry?.dispose();
         this.geometry = undefined;
-        this.maps?.textures.release(this.maps.path);
+        if (this.maps !== undefined) releaseMaterialMaps(this.maps.textures, this.maps.path);
         this.material?.dispose();
         this.material = undefined;
         this.shared = {};

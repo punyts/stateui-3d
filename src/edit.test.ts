@@ -102,3 +102,19 @@ describe('edit', () => {
         expect(moved[0]).toBe(vertices[0]);
     });
 });
+
+describe('pickedVertices at a seam (V7 review)', () => {
+    it('should take every vertex at the same place as a picked one when given the vertices', () => {
+        // Arrange: vertex 4 repeats vertex 0, as a ring's seam does
+        const faces = [[0, 1, 2, 3]];
+        const vertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 0]];
+
+        // Act
+        const alone = pickedVertices('vertex', [0], faces);
+        const seam = pickedVertices('vertex', [0], faces, vertices);
+
+        // Assert
+        expect(alone).toEqual([0]);
+        expect(seam).toEqual([0, 4]);
+    });
+});

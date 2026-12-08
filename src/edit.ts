@@ -15,7 +15,13 @@ import type { JsonValue, Scene3dTree } from './tree.js';
 export type EditMode = 'vertex' | 'edge' | 'face';
 
 /** The `edit.mode` values: `none` leaves the mesh as any other */
-export const EDIT_MODES = ['none', 'vertex', 'edge', 'face'] as const;
+export const EDIT_MODES = ['none', 'vertex', 'edge', 'face', 'sculpt'] as const;
+
+/** A sculpt brush's radius in the mesh's own units when `edit.brush` sets none */
+export const DEFAULT_BRUSH_RADIUS = 0.2;
+
+/** The most dabs one stroke gives, as the logic engine's `MAX_SCULPT_DABS` */
+export const MAX_STROKE_DABS = 256;
 
 /** How near, in CSS pixels, a press must be to a vertex or an edge where it is drawn to pick it */
 export const VERTEX_PICK_PIXELS = 10;
@@ -37,6 +43,20 @@ export function editModeOf(tree: Scene3dTree): EditMode | undefined {
     if (typeof geometry !== 'object' || geometry === null || Array.isArray(geometry) || geometry.kind !== 'custom') return undefined;
     const mode = typeof edit === 'object' && edit !== null && !Array.isArray(edit) ? edit.mode : undefined;
     return mode === 'vertex' || mode === 'edge' || mode === 'face' ? mode : undefined;
+}
+
+/**
+ * The brush radius of a mesh in sculpt mode (V7): a `mesh` with a `custom` geometry, interactive and drawn, whose
+ * `edit.mode` is `sculpt`; its `edit.brush.radius` when it is a number more than 0, else `DEFAULT_BRUSH_RADIUS`
+ */
+export function sculptRadiusOf(tree: Scene3dTree): number | undefined {
+    const { geometry, edit, interactive } = tree.properties;
+    if (tree.kind !== 'mesh' || interactive !== true || !isShownNode(tree)) return undefined;
+    if (typeof geometry !== 'object' || geometry === null || Array.isArray(geometry) || geometry.kind !== 'custom') return undefined;
+    if (typeof edit !== 'object' || edit === null || Array.isArray(edit) || edit.mode !== 'sculpt') return undefined;
+    const brush = edit.brush;
+    const radius = typeof brush === 'object' && brush !== null && !Array.isArray(brush) ? brush.radius : undefined;
+    return typeof radius === 'number' && Number.isFinite(radius) && radius > 0 ? radius : DEFAULT_BRUSH_RADIUS;
 }
 
 /** The edges of the faces, each once, as `[a, b]` with the smaller index first, in the order the faces give them */
@@ -95,12 +115,19 @@ export function segmentDistance(a: ScreenPoint, b: ScreenPoint, x: number, y: nu
 }
 
 /** One edge of a pick, or every vertex of a picked face: the vertex indices a pick moves, each once, in ascending order */
-export function pickedVertices(mode: EditMode, picked: readonly EditElement[], faces: readonly (readonly number[])[]): number[] {
+export function pickedVertices(mode: EditMode, picked: readonly EditElement[], faces: readonly (readonly number[])[], vertices?: readonly (readonly number[])[]): number[] {
     const indices = new Set<number>();
     for (const element of picked) {
         if (typeof element !== 'number') element.forEach((index) => indices.add(index));
         else if (mode === 'face') faces[element]?.forEach((index) => indices.add(index));
         else indices.add(element);
+    }
+    // V7: a vertex at the same place as a picked one (a texture seam's copy) moves with it
+    if (vertices !== undefined) {
+        const places = new Set([...indices].map((index) => String(vertices[index])));
+        vertices.forEach((vertex, index) => {
+            if (places.has(String(vertex))) indices.add(index);
+        });
     }
     return [...indices].sort((a, b) => a - b);
 }

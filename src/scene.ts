@@ -7,9 +7,10 @@ import { createGeometry, geometryParams } from './geometries.js';
 import { applyMaterial, materialParams } from './materials.js';
 import { ModelError, disposeModel, parseModel } from './models.js';
 import { RepeatRows } from './instances.js';
-import { MapTextures, mapSource } from './textures.js';
+import { MapTextures, asksForMaps, releaseMaterialMaps, setMaterialMaps } from './textures.js';
 import type { MapTarget } from './textures.js';
 import { Labels } from './labels.js';
+import { MeshSkin } from './skinning.js';
 import type { LabelHooks } from './labels.js';
 import { sameValue } from './diff.js';
 import type { ColorResolver, JsonValue, Node3dKind, Scene3dSettings, Scene3dTree } from './tree.js';
@@ -137,6 +138,8 @@ export class SceneGraph {
     private readonly models = new Map<string, ModelLoad>();
     /** The instances of each `repeat3d` node (G3.6), by the node's path */
     private readonly repeats = new Map<string, RepeatRows>();
+    /** The skeletons of the meshes with a `skin` (V7), by path */
+    private readonly skins = new Map<string, MeshSkin>();
     /** The textures of the meshes' and repeats' `material.map`s (G3.7c), by the node's path */
     private readonly maps: MapTextures;
     /** The colour behind the scene, drawn while no `backgroundImage` is */
@@ -192,6 +195,24 @@ export class SceneGraph {
     /** The object drawn for the node with this path */
     objectOf(path: string): Object3D | undefined {
         return this.entries.get(path)?.object;
+    }
+
+    /** True while a mesh's spring bone swings: `stepSprings` has frames to play */
+    get springing(): boolean {
+        for (const skin of this.skins.values()) if (skin.swinging) return true;
+        return false;
+    }
+
+    /** Moves the swinging springs on by `seconds`; false once all are at rest */
+    stepSprings(seconds: number): boolean {
+        let any = false;
+        for (const skin of this.skins.values()) if (skin.swinging) any = skin.step(seconds) || any;
+        return any;
+    }
+
+    /** Puts every spring at rest where its pose puts it (reduced motion) */
+    settleSprings(): void {
+        for (const skin of this.skins.values()) skin.settle();
     }
 
     /** The number of nodes that have an object (a test counts them) */
@@ -421,14 +442,15 @@ export class SceneGraph {
     }
 
     /**
-     * The material value whose map is drawn: without its `map` on a custom geometry, which has no texture coordinates,
-     * told once as a `geometry` issue `no_uvs` (until the map or the custom geometry goes)
+     * Whether a mesh's maps go undrawn: a custom geometry without `uvs` has no texture coordinates, and a `map` or
+     * `bumpMap` on it is told once as a `geometry` issue `no_uvs` (until the maps or the geometry change)
      */
-    private drawnMaterial(path: string, object: Object3D, value: JsonValue | undefined): JsonValue | undefined {
-        const map = mapSource(value).kind !== 'none' && object.userData.custom === true;
-        if (map && object.userData.noUvs !== true) this.hooks.onIssue?.({ kind: 'geometry', path, node: 'mesh', reason: 'no_uvs' });
-        object.userData.noUvs = map;
-        return map ? { ...(value as Record<string, JsonValue>), map: null } : value;
+    private uvless(path: string, object: Object3D, value: JsonValue | undefined): boolean {
+        const uvless = object.userData.uvless === true;
+        const missing = uvless && asksForMaps(value);
+        if (missing && object.userData.noUvs !== true) this.hooks.onIssue?.({ kind: 'geometry', path, node: 'mesh', reason: 'no_uvs' });
+        object.userData.noUvs = missing;
+        return uvless;
     }
 
     private make(tree: Scene3dTree): Object3D | undefined {
@@ -467,10 +489,11 @@ export class SceneGraph {
         this.unloadModel(path);
         this.repeats.get(path)?.dispose();
         this.repeats.delete(path);
+        this.skins.delete(path);
         object.removeFromParent();
         entry.aim?.removeFromParent();
         // A mesh's map (G3.7c) is freed with its texture's bitmap before the material
-        this.maps.release(path);
+        releaseMaterialMaps(this.maps, path);
         // G3.6b: a label's texture, material and quad
         this.labels.release(path);
         if (object instanceof Mesh) {
@@ -545,6 +568,25 @@ export class SceneGraph {
         disposeModel(load.content);
     }
 
+    /**
+     * Draws a mesh's `skin` in its `pose` (V7, `skinning.ts`): its vertices posed on the CPU; without a skin the
+     * mesh's own vertices again
+     */
+    private skin(entry: Entry, object: Mesh): void {
+        const { path, properties } = entry.tree;
+        const current = this.skins.get(path);
+        if (properties.skin === undefined || properties.skin === null) {
+            current?.release();
+            this.skins.delete(path);
+            delete object.userData.skin;
+            return;
+        }
+        const skin = current ?? new MeshSkin();
+        this.skins.set(path, skin);
+        skin.set(object.geometry as BufferGeometry, properties.skin, properties.pose, properties.springs);
+        object.userData.skin = skin;
+    }
+
     /** Sets one property of a node on its object */
     private apply(entry: Entry, name: string): void {
         const { object, tree } = entry;
@@ -585,17 +627,21 @@ export class SceneGraph {
                 const params = geometryParams(value);
                 object.geometry = createGeometry(params);
                 old.dispose();
-                const custom = params.kind === 'custom';
-                if (custom && params.bad !== undefined) this.hooks.onIssue?.({ kind: 'geometry', path: tree.path, node: 'mesh', reason: `bad_face: ${params.bad}` });
-                // A custom geometry has no texture coordinates: its material is set again when it becomes or stops being one
-                if (custom !== (object.userData.custom === true)) {
-                    object.userData.custom = custom;
+                if (params.kind === 'custom' && params.bad !== undefined) this.hooks.onIssue?.({ kind: 'geometry', path: tree.path, node: 'mesh', reason: `bad_face: ${params.bad}` });
+                // A custom geometry without uvs has no texture coordinates: its material is set again when that changes
+                const uvless = params.kind === 'custom' && params.uvs === undefined;
+                if (uvless !== (object.userData.uvless === true)) {
+                    object.userData.uvless = uvless;
                     this.apply(entry, 'material');
                 }
+                // V7: a skinned mesh takes the new geometry's vertices as its rest
+                if (this.skins.has(tree.path)) this.apply(entry, 'skin');
+            } else if (name === 'skin' || name === 'pose' || name === 'springs') {
+                this.skin(entry, object);
             } else if (name === 'material') {
                 applyMaterial(object.material as MeshStandardMaterial, materialParams(value, this.resolve), this.convert);
                 // G3.7c: the map's file is read once; the same file again (a colour change, a restyle) keeps its texture
-                this.maps.set(tree.path, tree.kind, this.drawnMaterial(tree.path, object, value), object.material as MeshStandardMaterial);
+                setMaterialMaps(this.maps, tree.path, tree.kind, value, object.material as MeshStandardMaterial, this.uvless(tree.path, object, value));
             } else if (name === 'castShadow' || name === 'receiveShadow') {
                 // Drawn once a light has `shadows` (the renderer's shadow map is turned on then)
                 object[name] = value === true;

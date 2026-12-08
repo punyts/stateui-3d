@@ -122,3 +122,49 @@ describe('writeGlb (docs/design/stateui-3d-glb-export.md)', () => {
         expect(empty.bin).toBeUndefined();
     });
 });
+
+describe('writeGlb with frames (V7)', () => {
+    const ARM = { bones: { lower: { head: [0, 0, 0], tail: [0, 1, 0] }, upper: { parent: 'lower', head: [0, 1, 0], tail: [0, 2, 0] } } };
+    const BAR = { kind: 'custom', vertices: [[0, 0, 0], [0.2, 0, 0], [0.2, 1, 0], [0, 1, 0], [0.2, 2, 0], [0, 2, 0]], faces: [[0, 1, 2, 3], [3, 2, 4, 5]] };
+
+    it('should write a channel of each of translation, rotation and scale for a mesh that moves, and a matrix for one that does not', () => {
+        // Arrange
+        const tree = (x: number): Scene3dTree[] => [node('mesh', 'mover', { position: [x, 0, 0] }), node('mesh', 'still', { position: [0, 3, 0] })];
+        const graph = graphOf(tree(0));
+
+        // Act
+        const json = decodeGlb(writeGlb(graph.root, { count: 3, fps: 2, at: (frame) => graph.sync(tree(frame)) })).json as {
+            nodes: { matrix?: number[]; translation?: number[] }[];
+            animations: { channels: { target: { node: number; path: string } }[]; samplers: { input: number }[] }[];
+            accessors: { count: number; max?: number[] }[];
+        };
+
+        // Assert
+        expect(json.nodes[0]?.translation).toEqual([0, 0, 0]);
+        expect(json.nodes[1]?.matrix).toBeDefined();
+        expect(json.animations[0]?.channels.map(({ target }) => `${target.node}.${target.path}`)).toEqual(['0.translation', '0.rotation', '0.scale']);
+        expect(json.accessors[json.animations[0]!.samplers[0]!.input]).toMatchObject({ count: 3, max: [1] });
+    });
+
+    it('should write a skinned mesh as a skin of its bones at rest, its joints turned by the pose of each frame, and three reads it', async () => {
+        // Arrange
+        const tree = (angle: number): Scene3dTree[] => [node('mesh', 'arm', { geometry: BAR, skin: ARM, pose: { upper: [0, 0, angle] } })];
+        const graph = graphOf(tree(0));
+
+        // Act
+        const bytes = writeGlb(graph.root, { count: 2, fps: 1, at: (frame) => graph.sync(tree(frame * 90)) });
+        const json = decodeGlb(bytes).json as { skins: { joints: number[] }[]; nodes: { name?: string }[]; meshes: { primitives: { attributes: Record<string, number> }[] }[]; animations: { channels: { target: { node: number; path: string } }[] }[] };
+        const model = await parseModel(bytes);
+
+        // Assert
+        expect(json.skins[0]?.joints.map((joint) => json.nodes[joint]?.name)).toEqual(['lower', 'upper']);
+        expect(Object.keys(json.meshes[0]!.primitives[0]!.attributes).sort()).toEqual(['JOINTS_0', 'NORMAL', 'POSITION', 'WEIGHTS_0']);
+        expect(json.animations[0]?.channels.map(({ target }) => [json.nodes[target.node]?.name, target.path])).toEqual([['upper', 'rotation']]);
+        expect(model.userData.animations).toHaveLength(1);
+        let skinnedMeshes = 0;
+        model.traverse((object) => {
+            if ((object as { isSkinnedMesh?: boolean }).isSkinnedMesh === true) skinnedMeshes += 1;
+        });
+        expect(skinnedMeshes).toBe(1);
+    });
+});

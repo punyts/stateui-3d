@@ -21,9 +21,14 @@ import type { InstanceLayout } from './instances.js';
 import type { ReadSceneFile, Scene3dIssue } from './scene.js';
 import type { LabelHooks } from './labels.js';
 import { writeGlb } from './glbWriter.js';
+import type { GlbFrames } from './glbWriter.js';
+
+/** The frames a second of an animated export, and the most seconds it holds */
+export const EXPORT_FPS = 30;
+export const MAX_EXPORT_SECONDS = 10;
 import { GIZMO_PIXELS, GIZMO_PROPERTY, Gizmos, MIN_GIZMO_SCALE, ROTATE_SNAP, SCALE_SNAP, gizmoValue, movedPosition, scaledScale, turnedRotation } from './gizmo.js';
 import type { GizmoHandle, GizmoPlace, GizmoProperty } from './gizmo.js';
-import { EDGE_PICK_PIXELS, EditOverlay, VERTEX_PICK_PIXELS, centreOf, meshEdges, nearPoints, pickedVertices, reshapeVertices, segmentDistance, togglePick } from './edit.js';
+import { EDGE_PICK_PIXELS, EditOverlay, MAX_STROKE_DABS, VERTEX_PICK_PIXELS, centreOf, sculptRadiusOf, meshEdges, nearPoints, pickedVertices, reshapeVertices, segmentDistance, togglePick } from './edit.js';
 import type { EditElement, PickChange, ScreenPoint } from './edit.js';
 import type { Bounds3d, ColorResolver, JsonValue, Scene3dSettings, Scene3dTree, Vector3Tuple } from './tree.js';
 
@@ -98,6 +103,12 @@ export interface Scene3dOptions {
      */
     readonly onGeometry?: (change: MeshGeometry) => void;
     /**
+     * Told a stroke of the sculpt brush on a mesh whose `edit.mode` is `sculpt` once when the pointer that drew it goes
+     * up (docs/design/stateui-mesh-editor.md, V7): the feeder applies its dabs with `edit.brush` and writes the
+     * geometry. Without it no mesh is sculpted
+     */
+    readonly onSculpt?: (stroke: MeshStroke) => void;
+    /**
      * Reads the font family a `label3d` draws its text in (G3.6b), when the labels are drawn and again on `restyle`.
      * Default: the host's computed `font-family`, so the page font applies; unset or empty is `sans-serif`
      */
@@ -127,6 +138,15 @@ export interface NodeMove {
 export interface MeshPick {
     readonly path: string;
     readonly picked: readonly EditElement[];
+}
+
+/**
+ * A stroke of the sculpt brush (`onSculpt`): where it touched the mesh, in the mesh's own space, one point for each dab,
+ * a third of the brush's radius apart, at most `MAX_STROKE_DABS`
+ */
+export interface MeshStroke {
+    readonly path: string;
+    readonly points: readonly Vector3Tuple[];
 }
 
 /** A mesh's new `geometry` (`onGeometry`): its geometry with the moved vertices */
@@ -224,9 +244,11 @@ export interface Scene3d {
     /**
      * A binary glTF 2.0 file of what the scene draws now (docs/design/stateui-3d-glb-export.md): its shown meshes, the
      * instances of its repeats and the meshes of its models, each with its world matrix and a plain material; no maps,
-     * lights, cameras or labels. Empty of nodes after `dispose`
+     * lights, cameras or labels. Empty of nodes after `dispose`. With `animated` (V7) it holds one animation of the
+     * nodes' `animate` over the longest of them (at most `MAX_EXPORT_SECONDS`), `EXPORT_FPS` frames a second, and a
+     * skinned mesh as a skin whose joints turn by its pose
      */
-    exportGlb(): ArrayBuffer;
+    exportGlb(options?: { readonly animated?: boolean }): ArrayBuffer;
     /** Turns reduced motion on or off */
     setReducedMotion(reduced: boolean): void;
     /** True while motion is reduced */
@@ -346,7 +368,7 @@ function shown(object: Object3D | null, root: Object3D): boolean {
  *
  * `animate` and clips (G3.9b, `animate.ts` and `clips.ts`): a node with `animate` plays `spin` (a turn about its y
  * axis), `bob` (up `BOB_HEIGHT` and back) or `pulse` (`PULSE_GROWTH` larger and back) over its own values, drawn over
- * any tween, in the scheduler's frames; a camera's and a `repeat3d` copy's `animate` do not play (the repeat's own moves
+ * any tween, in the scheduler's frames; a camera plays only `keyframes` and `path`, and a `repeat3d` copy's `animate` does not play (the repeat's own moves
  * every instance). A `model` plays the clip of its GLB that `animation` names (the file's first when unset) with an
  * `AnimationMixer` while `playing` is true, looping; `playing: false` pauses it where it is, and a name the file does
  * not have is told to `onIssue` (`model`, `unknown_clip`, naming the file's clips). The mixers move on only in a
@@ -383,6 +405,10 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
     let hovered: string | undefined;
     /** The drag of a node under way: its tree, its pointer and where it went down, the plane it moves on, the grab offset, where it is */
     let drag: { tree: Scene3dTree; held: Held; inverse: Matrix4; pointer: number; x: number; y: number; plane: Plane; offset: Vector3; moved: boolean; position: Vector3Tuple } | undefined;
+    /** The meshes in sculpt mode by path, with their brush radius (V7) */
+    let sculptable = new Map<string, number>();
+    /** The stroke of the sculpt brush under way: the mesh, its pointer, the dabs so far and how far apart they go */
+    let stroke: { path: string; pointer: number; points: Vector3[]; spacing: number } | undefined;
     /** True when the scene set the canvas's `touch-action` for a draggable node */
     let ownTouch = false;
     // The gizmos of the nodes with `gizmo` (docs/design/stateui-3d-gizmo.md), drawn over the scene
@@ -430,6 +456,34 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
     let clipTask: (() => void) | undefined;
     let clipTime: number | undefined;
 
+    /** The frame task that swings the spring bones of skinned meshes (V7) while one moves, and the time of its last frame */
+    let springTask: (() => void) | undefined;
+    let springTime: number | undefined;
+
+    /**
+     * Swings the spring bones in each frame of the scheduler while one moves, asking for frames only then; with motion
+     * reduced they rest where their pose puts them
+     */
+    function swingSprings(): void {
+        if (disposed || !graph.springing) return;
+        if (scheduler.reduced) {
+            // The scheduler runs no frame task with motion reduced: one still waiting would never end
+            springTask?.();
+            springTask = undefined;
+            graph.settleSprings();
+            return;
+        }
+        if (springTask !== undefined) return;
+        springTime = undefined;
+        springTask = scheduler.request((now) => {
+            const seconds = springTime === undefined ? 0 : Math.max(0, now - springTime) / 1000;
+            springTime = now;
+            if (graph.stepSprings(seconds)) return true;
+            springTask = undefined;
+            return false;
+        });
+    }
+
     /** Moves the playing clips on in each frame of the scheduler, asking for frames only while one plays (G3.9b) */
     function playClips(): void {
         if (disposed || clipTask !== undefined || clips.playing === 0) return;
@@ -449,6 +503,7 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
     function drawMotion(): void {
         if (disposed) return;
         graph.sync(animations.decorate(motion.current()));
+        swingSprings();
         if (lost) return;
         if (frame !== undefined) view?.cancelAnimationFrame(frame);
         paint();
@@ -702,8 +757,10 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
         if (options.onPick !== undefined) overlay.sync(nodes, (path) => graph.objectOf(path));
         // A mesh's gizmo acts on its pick with `onGeometry`, any other node's on the node with `onMove`
         gizmos.sync(nodes.filter((node) => pickOf(node) !== undefined || options.onMove !== undefined));
+        sculptable = new Map(options.onSculpt === undefined ? [] : nodes.flatMap((node) => (sculptRadiusOf(node) === undefined ? [] : [[node.path, sculptRadiusOf(node)!] as const])));
+        if (stroke !== undefined && !sculptable.has(stroke.path)) stroke = undefined;
         // A drag on a touch screen must not scroll the page
-        const draggable = gizmos.size > 0 || (options.onMove !== undefined && nodes.some((node) => dragAxes3d(node).length > 0));
+        const draggable = sculptable.size > 0 || gizmos.size > 0 || (options.onMove !== undefined && nodes.some((node) => dragAxes3d(node).length > 0));
         if (draggable && canvas.style.touchAction !== 'none') {
             canvas.style.touchAction = 'none';
             ownTouch = true;
@@ -758,6 +815,35 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
         return true;
     }
 
+    /** Where the ray hits a mesh in sculpt mode (only `only` when given), nearest first, in the mesh's own space */
+    function sculptHit(x: number, y: number, only?: string): { path: string; point: Vector3 } | undefined {
+        if (!castAt(x, y)) return undefined;
+        graph.root.updateWorldMatrix(true, true);
+        let best: { path: string; point: Vector3; distance: number } | undefined;
+        for (const path of only === undefined ? sculptable.keys() : [only]) {
+            const mesh = graph.objectOf(path);
+            const hit = mesh === undefined ? undefined : raycaster.intersectObject(mesh, false)[0];
+            if (hit !== undefined && (best === undefined || hit.distance < best.distance)) best = { path, point: mesh!.worldToLocal(hit.point.clone()), distance: hit.distance };
+        }
+        return best;
+    }
+
+    /** The stroke goes on to where the pointer is: a dab each time it is a spacing from the last */
+    function strokeTo(x: number, y: number): void {
+        if (stroke === undefined || stroke.points.length >= MAX_STROKE_DABS) return;
+        const hit = sculptHit(x, y, stroke.path);
+        if (hit !== undefined && hit.point.distanceTo(stroke.points[stroke.points.length - 1]!) >= stroke.spacing) stroke.points.push(hit.point);
+    }
+
+    /** Ends the stroke: told to `onSculpt` unless it was cancelled */
+    function endStroke(cancelled: boolean): void {
+        const ended = stroke;
+        stroke = undefined;
+        if (ended === undefined || cancelled) return;
+        const round = (n: number): number => Math.round(n * 10_000) / 10_000 + 0;
+        options.onSculpt?.({ path: ended.path, points: ended.points.map((point) => [round(point.x), round(point.y), round(point.z)]) });
+    }
+
     // Moving a mesh's pick (docs/design/stateui-mesh-editor.md, V3) -----------------------------------------------
 
     /**
@@ -768,7 +854,7 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
         const entry = options.onGeometry === undefined ? undefined : overlay.entry(tree.path);
         const mesh = entry === undefined || entry.picked.length === 0 ? undefined : graph.objectOf(tree.path);
         if (entry === undefined || mesh === undefined || !(mesh as Mesh).isMesh) return undefined;
-        const indices = pickedVertices(entry.mode, entry.picked, entry.params.faces);
+        const indices = pickedVertices(entry.mode, entry.picked, entry.params.faces, entry.params.vertices);
         return indices.length === 0 ? undefined : { mesh: mesh as Mesh, vertices: entry.params.vertices, indices };
     }
 
@@ -1066,6 +1152,19 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
             invalidateByItself();
             return;
         }
+        // V7: a press on a mesh in sculpt mode starts a stroke of its brush; the camera does not move
+        const sculpted = sculptable.size > 0 ? sculptHit(x, y) : undefined;
+        if (sculpted !== undefined) {
+            event.stopImmediatePropagation();
+            press.cancel();
+            stroke = { path: sculpted.path, pointer: event.pointerId, points: [sculpted.point], spacing: sculptable.get(sculpted.path)! / 3 };
+            try {
+                canvas.setPointerCapture(event.pointerId);
+            } catch {
+                // A pointer that is gone already: its up or cancel ends the stroke
+            }
+            return;
+        }
         const found = interactive.size > 0 ? draggableAt(x, y) : undefined;
         if (found === undefined) return;
         // The gesture is the node's: the camera controls, listening after this, do not see it
@@ -1084,6 +1183,10 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
         if (disposed) return;
         const [x, y] = pointAt(event);
         press.move(event.pointerId, x, y);
+        if (stroke !== undefined && event.pointerId === stroke.pointer) {
+            strokeTo(x, y);
+            return;
+        }
         if (turn !== undefined && event.pointerId === turn.pointer) {
             if (!turn.moved && Math.hypot(x - turn.x, y - turn.y) <= PRESS_SLOP) return;
             turn.moved = true;
@@ -1113,6 +1216,11 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
     const onPointerUp = (event: PointerEvent): void => {
         if (disposed) return;
         const [x, y] = pointAt(event);
+        if (stroke !== undefined && event.pointerId === stroke.pointer) {
+            strokeTo(x, y);
+            endStroke(false);
+            return;
+        }
         if (turn !== undefined && event.pointerId === turn.pointer) {
             press.cancel();
             canvas.style.cursor = 'grab';
@@ -1134,6 +1242,7 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
 
     const onPointerCancel = (): void => {
         press.cancel();
+        endStroke(true);
         endDrag(true);
         endTurn(true);
     };
@@ -1204,6 +1313,7 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
             graph.sync(animations.follow(motion.apply(tree, (node) => node.kind === 'camera' && controls.gesturing)));
             clips.follow(tree);
             playClips();
+            swingSprings();
             if (settings !== undefined) graph.applySettings(settings);
             if (settings !== undefined) controls.setMode(controlsMode(settings.controls));
             // The state's camera, not one a transition is moving
@@ -1228,8 +1338,16 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
             restyled = true;
             invalidate();
         },
-        exportGlb() {
-            return writeGlb(graph.root);
+        exportGlb(exportOptions) {
+            const longest = exportOptions?.animated === true ? Math.min(animations.longest, MAX_EXPORT_SECONDS * 1000) : 0;
+            if (disposed || longest === 0) return writeGlb(graph.root);
+            const current = motion.current();
+            const frames: GlbFrames = { count: Math.round((longest / 1000) * EXPORT_FPS) + 1, fps: EXPORT_FPS, at: (frame) => graph.sync(animations.sample(current, (frame * 1000) / EXPORT_FPS)) };
+            try {
+                return writeGlb(graph.root, frames);
+            } finally {
+                graph.sync(animations.decorate(current));
+            }
         },
         info() {
             const { memory, programs } = webgl.info;
@@ -1261,6 +1379,7 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
             if (!reduced) animations.restart();
             graph.sync(animations.decorate(motion.current()));
             playClips();
+            swingSprings();
             invalidate();
         },
         get reducedMotion() {

@@ -7,7 +7,7 @@ import type { JsonValue, Scene3dTree } from './tree.js';
  * `motion3d` partial of `@punyts/stateui-components` lists the same names, so any other is `SUI-STATE-INVALID` there.
  * Pure: it touches no three.js object, so it runs in Node with a fake clock; the scene draws the tree it gives
  */
-export const ANIMATION3D_NAMES = ['spin', 'bob', 'pulse'] as const;
+export const ANIMATION3D_NAMES = ['spin', 'bob', 'pulse', 'keyframes', 'path'] as const;
 
 export type Animation3dName = (typeof ANIMATION3D_NAMES)[number];
 
@@ -20,8 +20,32 @@ export const PULSE_GROWTH = 0.15;
 /** How high `bob` lifts a node at the middle of a cycle, in scene units along its parent's y axis */
 export const BOB_HEIGHT = 0.25;
 
-/** The kinds whose `animate` plays: a camera's is not played (it is aimed at its `target`, and the controls hold it) */
-const ANIMATED_KINDS: ReadonlySet<Scene3dTree['kind']> = new Set(['light', 'mesh', 'model', 'group3d', 'repeat3d', 'label3d']);
+/** The kinds whose `animate` plays; a camera plays only `keyframes` and `path` (they move it and its `target`) */
+const ANIMATED_KINDS: ReadonlySet<Scene3dTree['kind']> = new Set(['light', 'mesh', 'model', 'group3d', 'repeat3d', 'label3d', 'camera']);
+
+/** The animations a camera plays */
+const CAMERA_ANIMATIONS: ReadonlySet<Animation3dName> = new Set(['keyframes', 'path']);
+
+/** The values a key of `keyframes` sets: vectors in the node's parent space, `rotation` in degrees */
+export const KEYFRAME_VECTORS = ['position', 'rotation', 'scale', 'target'] as const;
+
+type KeyVector = (typeof KEYFRAME_VECTORS)[number];
+
+/** At most this many keys in `keyframes`, and points in a `path` */
+export const MAX_ANIMATION_KEYS = 256;
+
+/** The points a `smooth` path is drawn through between two of its points */
+const SMOOTH_STEPS = 12;
+
+type Vec3 = readonly [number, number, number];
+
+/** One key of `keyframes`: where in the cycle (0 to 1) and the values the node has there */
+export interface Keyframe3d {
+    readonly at: number;
+    readonly values: Partial<Record<KeyVector, Vec3>>;
+    /** A skinned mesh's bone rotations in degrees at this key */
+    readonly pose?: Readonly<Record<string, Vec3>>;
+}
 
 /** The position of a light whose node sets none (the `light` shape's default, as `scene.ts` draws it) */
 const LIGHT_POSITION: readonly number[] = [5, 10, 5];
@@ -35,6 +59,12 @@ export interface Animation3d {
     readonly loop: boolean;
     /** Milliseconds before the first cycle starts, during which the node rests */
     readonly delay: number;
+    /** `keyframes`: its keys in the order of `at` */
+    readonly keys?: readonly Keyframe3d[];
+    /** `path`: the points it moves through (with `smooth`, the curve through them), and the length to each */
+    readonly path?: { readonly points: readonly Vec3[]; readonly lengths: readonly number[] };
+    /** `path`: turn the node's +z (a camera's view) along the way it moves */
+    readonly face?: boolean;
 }
 
 const isRecord = (value: JsonValue | undefined): value is Record<string, JsonValue> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -44,23 +74,129 @@ const nonNegative = (value: JsonValue | undefined, fallback: number): number => 
 const isVector3 = (value: JsonValue | undefined): value is number[] =>
     Array.isArray(value) && value.length === 3 && value.every((n) => typeof n === 'number' && Number.isFinite(n));
 
-/** The animation of an `animate` value; undefined when there is none or its name is not one of `ANIMATION3D_NAMES` */
+/** The keys of `keyframes`: each with an `at` from 0 to 1, in its order; a value or bone that is not a vector is left out */
+function readKeys(value: JsonValue | undefined): Keyframe3d[] | undefined {
+    if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ANIMATION_KEYS) return undefined;
+    const keys: Keyframe3d[] = [];
+    for (const key of value) {
+        if (!isRecord(key) || typeof key.at !== 'number' || !(key.at >= 0 && key.at <= 1)) return undefined;
+        const values: Partial<Record<KeyVector, Vec3>> = {};
+        for (const name of KEYFRAME_VECTORS) if (isVector3(key[name])) values[name] = key[name] as unknown as Vec3;
+        const pose = isRecord(key.pose) ? Object.fromEntries(Object.entries(key.pose).filter(([, angles]) => isVector3(angles))) : undefined;
+        keys.push({ at: key.at, values, ...(pose !== undefined && { pose: pose as unknown as Record<string, Vec3> }) });
+    }
+    return keys.sort((a, b) => a.at - b.at);
+}
+
+/** A point of a uniform Catmull-Rom curve between `b` and `c` at `t` */
+const catmullRom = (a: Vec3, b: Vec3, c: Vec3, d: Vec3, t: number): Vec3 =>
+    [0, 1, 2].map((k) => {
+        const [p0, p1, p2, p3] = [a[k]!, b[k]!, c[k]!, d[k]!];
+        return 0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (3 * p1 - p0 - 3 * p2 + p3) * t * t * t);
+    }) as unknown as Vec3;
+
+/** The points of a `path` (with `smooth`, the curve through them; `closed` back to the first) and the length to each */
+function readPath(value: JsonValue | undefined, smooth: boolean, closed: boolean): Animation3d['path'] {
+    if (!Array.isArray(value) || value.length < 2 || value.length > MAX_ANIMATION_KEYS || !value.every(isVector3)) return undefined;
+    const given = value as unknown as Vec3[];
+    const ring = closed ? [...given, given[0]!] : given;
+    const at = (index: number): Vec3 => (closed ? given[(index + given.length) % given.length]! : given[Math.max(0, Math.min(given.length - 1, index))]!);
+    const points: Vec3[] = smooth ? [] : ring;
+    if (smooth) {
+        for (let index = 0; index < ring.length - 1; index += 1)
+            for (let step = 0; step < SMOOTH_STEPS; step += 1) points.push(catmullRom(at(index - 1), at(index), at(index + 1), at(index + 2), step / SMOOTH_STEPS));
+        points.push(ring[ring.length - 1]!);
+    }
+    const lengths = [0];
+    for (let index = 1; index < points.length; index += 1) lengths.push(lengths[index - 1]! + Math.hypot(...[0, 1, 2].map((k) => points[index]![k]! - points[index - 1]![k]!)));
+    return { points, lengths };
+}
+
+/**
+ * The animation of an `animate` value; undefined when there is none, its name is not one of `ANIMATION3D_NAMES`, or
+ * `keyframes` has no well-formed `keys` (or `path` no `path` of two points or more)
+ */
 export function readAnimation3d(value: JsonValue | undefined): Animation3d | undefined {
     if (!isRecord(value)) return undefined;
     const name = value.name;
     if (typeof name !== 'string' || !(ANIMATION3D_NAMES as readonly string[]).includes(name)) return undefined;
-    return {
+    const base = {
         name: name as Animation3dName,
         duration: nonNegative(value.duration, DEFAULT_ANIMATION_DURATION),
         loop: value.loop !== false,
         delay: nonNegative(value.delay, 0)
     };
+    if (name === 'keyframes') {
+        const keys = readKeys(value.keys);
+        return keys === undefined ? undefined : { ...base, keys };
+    }
+    if (name === 'path') {
+        const path = readPath(value.path, value.smooth === true, value.closed === true);
+        return path === undefined ? undefined : { ...base, path, face: value.face === true };
+    }
+    return base;
+}
+
+const mix = (a: Vec3, b: Vec3, t: number): number[] => [0, 1, 2].map((k) => a[k]! + (b[k]! - a[k]!) * t);
+
+/** The value between the keys that set it at `p`: the first key's before it, the last's after it */
+function sample(keys: readonly { at: number; value: Vec3 }[], p: number): number[] | undefined {
+    if (keys.length === 0) return undefined;
+    const after = keys.findIndex((key) => key.at >= p);
+    if (after === -1) return [...keys[keys.length - 1]!.value];
+    if (after === 0) return [...keys[0]!.value];
+    const a = keys[after - 1]!;
+    const b = keys[after]!;
+    return mix(a.value, b.value, b.at === a.at ? 1 : (p - a.at) / (b.at - a.at));
+}
+
+/** The values of `keyframes` at `p`: each vector and bone between the keys that set it, a pose over the node's own */
+function keyframeProperties(node: Scene3dTree, keys: readonly Keyframe3d[], p: number): Record<string, JsonValue> {
+    const properties: Record<string, JsonValue> = {};
+    for (const name of KEYFRAME_VECTORS) {
+        const value = sample(keys.flatMap((key) => (key.values[name] === undefined ? [] : [{ at: key.at, value: key.values[name]! }])), p);
+        if (value !== undefined) properties[name] = value;
+    }
+    const bones = new Set(keys.flatMap((key) => Object.keys(key.pose ?? {})));
+    if (bones.size > 0)
+        properties.pose = {
+            ...(isRecord(node.properties['pose']) ? node.properties['pose'] : {}),
+            ...Object.fromEntries(
+            [...bones].map((bone) => [bone, sample(keys.flatMap((key) => (key.pose?.[bone] === undefined ? [] : [{ at: key.at, value: key.pose[bone]! }])), p)!])
+            )
+        };
+    return properties;
+}
+
+/**
+ * Where a `path` has the node at `p`, by distance along it, and with `face` the rotation in degrees (XYZ) that turns
+ * its +z along the way it moves (a camera: its `target` one unit ahead)
+ */
+function pathProperties(node: Scene3dTree, path: NonNullable<Animation3d['path']>, face: boolean, p: number): Record<string, JsonValue> {
+    const { points, lengths } = path;
+    const total = lengths[lengths.length - 1]!;
+    const distance = total * p;
+    let index = 1;
+    while (index < points.length - 1 && lengths[index]! < distance) index += 1;
+    const from = points[index - 1]!;
+    const to = points[index]!;
+    const span = lengths[index]! - lengths[index - 1]!;
+    const position = mix(from, to, span === 0 ? 0 : (distance - lengths[index - 1]!) / span);
+    if (!face) return { position };
+    const delta = [0, 1, 2].map((k) => to[k]! - from[k]!);
+    const length = Math.hypot(...delta) || 1;
+    const [dx, dy, dz] = delta.map((d) => d / length) as [number, number, number];
+    if (node.kind === 'camera') return { position, target: [position[0]! + dx, position[1]! + dy, position[2]! + dz] };
+    // R = Rx(a) Ry(b) turns +z to (sin b, -sin a cos b, cos a cos b)
+    const degrees = 180 / Math.PI;
+    return { position, rotation: [Math.atan2(-dy, dz) * degrees + 0, Math.asin(Math.max(-1, Math.min(1, dx))) * degrees + 0, 0] };
 }
 
 /**
  * The properties an animation gives a node at progress `p` of a cycle (0 to 1), over the node's own values: `spin`
  * turns `rotation` a full turn about the node's y axis, `bob` lifts `position` by `BOB_HEIGHT` and back, and `pulse`
- * grows `scale` by `PULSE_GROWTH` and back. Each is at the node's resting values at 0 and 1
+ * grows `scale` by `PULSE_GROWTH` and back. Each is at the node's resting values at 0 and 1. `keyframes` sets each value its keys
+ * set, between the keys around `p` (`pose` bone by bone); `path` moves `position` along its points by distance
  */
 export function animatedProperties3d(node: Scene3dTree, animation: Animation3d, p: number): Record<string, JsonValue> {
     const wave = Math.sin(Math.PI * p);
@@ -79,6 +215,10 @@ export function animatedProperties3d(node: Scene3dTree, animation: Animation3d, 
             const scale = isVector3(node.properties.scale) ? node.properties.scale : [1, 1, 1];
             return { scale: scale.map((part) => part * factor) };
         }
+        case 'keyframes':
+            return keyframeProperties(node, animation.keys ?? [], p);
+        case 'path':
+            return animation.path === undefined ? {} : pathProperties(node, animation.path, animation.face === true, p);
     }
 }
 
@@ -94,6 +234,10 @@ export interface Animations3d {
     decorate(tree: readonly Scene3dTree[]): readonly Scene3dTree[];
     /** Starts every animation again from its beginning (reduced motion turned off) */
     restart(): void;
+    /** The tree with every followed animation where it is `elapsed` milliseconds after all of them started (an export) */
+    sample(tree: readonly Scene3dTree[], elapsed: number): readonly Scene3dTree[];
+    /** The milliseconds of the longest followed animation, its delay and one cycle; 0 when none is followed */
+    readonly longest: number;
     /** The number of nodes whose animation plays now (not resting, not ended) */
     readonly playing: number;
     /** Stops every animation */
@@ -112,7 +256,7 @@ interface Playing {
  * frames only while an animation plays: none when no node animates, none while motion is reduced (the scheduler runs
  * no tasks then, and every node shows its resting values), and none after an animation with `loop: false` ended. The
  * copies of a `repeat3d` (its instances, G3.6) are not followed: the repeat's own `animate` moves them all, a copy's
- * own does not play. A camera's `animate` does not play. Nothing is written to the store: the values exist only in the
+ * own does not play. A camera plays only `keyframes` and `path`. Nothing is written to the store: the values exist only in the
  * tree the scene draws
  */
 export function createAnimations3d(scheduler: Scheduler): Animations3d {
@@ -143,7 +287,8 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
     const collect = (nodes: readonly Scene3dTree[], seen: Set<string>): void => {
         for (const node of nodes) {
             if (node.properties.hidden === true || node.properties.visible === false) continue;
-            const animation = ANIMATED_KINDS.has(node.kind) ? readAnimation3d(node.properties.animate) : undefined;
+            const read = ANIMATED_KINDS.has(node.kind) ? readAnimation3d(node.properties.animate) : undefined;
+            const animation = node.kind === 'camera' && read !== undefined && !CAMERA_ANIMATIONS.has(read.name) ? undefined : read;
             if (animation !== undefined) {
                 const signature = JSON.stringify(animation);
                 seen.add(node.path);
@@ -196,6 +341,19 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
             return decorate(tree);
         },
         decorate,
+        sample(tree, elapsed) {
+            if (disposed || playing.size === 0) return tree;
+            const starts = new Map([...playing.values()].map((entry) => [entry, entry.start]));
+            for (const entry of playing.values()) entry.start = 0;
+            const sampled = decorateNodes(tree, elapsed);
+            for (const [entry, start] of starts) entry.start = start;
+            return sampled;
+        },
+        get longest() {
+            let longest = 0;
+            for (const { animation } of playing.values()) longest = Math.max(longest, animation.delay + animation.duration);
+            return longest;
+        },
         restart() {
             if (disposed) return;
             for (const entry of playing.values()) entry.start = undefined;

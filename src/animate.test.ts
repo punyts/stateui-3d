@@ -187,7 +187,7 @@ describe('createAnimations3d', () => {
         expect(propertyOf(animations.decorate([spinner()]), 'rotation')).toEqual([0, 36, 0]);
     });
 
-    it('should not play the animate of a camera, a hidden node or a repeat3d copy, and play the repeat own animate', () => {
+    it('should not play a bob on a camera, the animate of a hidden node or a repeat3d copy, and play the repeat own animate', () => {
         // Arrange
         const { animations, tick } = fakeAnimations();
         const copy: Scene3dTree = { kind: 'mesh', key: 'r1', path: `${ROOT}.shelf.rows.r1`, properties: { animate: { name: 'spin' } }, children: [] };
@@ -227,5 +227,119 @@ describe('createAnimations3d', () => {
         // Assert
         expect(drawn[0]).toBe(still);
         expect(drawn[1]?.children[0]?.properties.position).toEqual([0, BOB_HEIGHT, 0]);
+    });
+});
+
+describe('keyframes and path', () => {
+    const round = (values: JsonValue | undefined): number[] => (values as number[]).map((n) => Math.round(n * 1000) / 1000);
+
+    it('should set each value between the keys that set it, holding the first before and the last after', () => {
+        // Arrange: position at three keys, scale only at the middle one, keys given out of order
+        const animation = readAnimation3d({
+            name: 'keyframes',
+            keys: [
+                { at: 1, position: [2, 0, 0] },
+                { at: 0.2, position: [0, 0, 0] },
+                { at: 0.6, position: [1, 1, 0], scale: [2, 2, 2] }
+            ]
+        })!;
+        const box = node('mesh', 'box', {});
+
+        // Act
+        const before = animatedProperties3d(box, animation, 0);
+        const between = animatedProperties3d(box, animation, 0.4);
+        const late = animatedProperties3d(box, animation, 0.8);
+
+        // Assert
+        expect(animation.keys?.map((key) => key.at)).toEqual([0.2, 0.6, 1]);
+        expect(before).toEqual({ position: [0, 0, 0], scale: [2, 2, 2] });
+        expect(round(between.position)).toEqual([0.5, 0.5, 0]);
+        expect(round(late.position)).toEqual([1.5, 0.5, 0]);
+        expect(late.scale).toEqual([2, 2, 2]);
+    });
+
+    it('should turn the bones of a pose bone by bone', () => {
+        // Arrange
+        const animation = readAnimation3d({ name: 'keyframes', keys: [{ at: 0, pose: { arm: [0, 0, 0] } }, { at: 1, pose: { arm: [0, 0, 90], leg: [10, 0, 0] } }] })!;
+
+        // Act
+        const half = animatedProperties3d(node('mesh', 'body', {}), animation, 0.5);
+
+        // Assert
+        expect(half).toEqual({ pose: { arm: [0, 0, 45], leg: [10, 0, 0] } });
+    });
+
+    it('should refuse keyframes without keys, a key with no at in 0 to 1, and a path of fewer than two points', () => {
+        // Act
+        const results = [
+            readAnimation3d({ name: 'keyframes' }),
+            readAnimation3d({ name: 'keyframes', keys: [{ at: 2, position: [0, 0, 0] }] }),
+            readAnimation3d({ name: 'path', path: [[0, 0, 0]] }),
+            readAnimation3d({ name: 'path', path: [[0, 0, 0], [1, 1]] })
+        ];
+
+        // Assert
+        expect(results).toEqual([undefined, undefined, undefined, undefined]);
+    });
+
+    it('should move along a path by distance, and face +z the way it moves', () => {
+        // Arrange: 1 along +x, then 3 along +z
+        const animation = readAnimation3d({ name: 'path', path: [[0, 0, 0], [1, 0, 0], [1, 0, 3]], face: true })!;
+        const box = node('mesh', 'box', {});
+
+        // Act
+        const first = animatedProperties3d(box, animation, 0.125);
+        const second = animatedProperties3d(box, animation, 0.5);
+
+        // Assert
+        expect(round(first.position)).toEqual([0.5, 0, 0]);
+        expect(round(first.rotation)).toEqual([0, 90, 0]);
+        expect(round(second.position)).toEqual([1, 0, 1]);
+        expect(round(second.rotation)).toEqual([0, 0, 0]);
+    });
+
+    it('should pass through the points of a smooth path, and come back to the first of a closed one', () => {
+        // Arrange
+        const points = [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]];
+        const animation = readAnimation3d({ name: 'path', path: points, smooth: true, closed: true })!;
+
+        // Act
+        const end = animatedProperties3d(node('mesh', 'box', {}), animation, 1);
+        const listed = animation.path!.points.filter((_, index) => index % 12 === 0).map((point) => round(point as unknown as JsonValue));
+
+        // Assert
+        expect(round(end.position)).toEqual([0, 0, 0]);
+        expect(listed).toEqual([...points, [0, 0, 0]]);
+    });
+
+    it('should play keyframes and a path on a camera, its target with them', () => {
+        // Arrange
+        const { animations, tick } = fakeAnimations();
+        const tree = [node('camera', 'eye', { position: [0, 0, 5], animate: { name: 'keyframes', duration: 1000, keys: [{ at: 0, position: [0, 0, 5], target: [0, 0, 0] }, { at: 1, position: [5, 0, 0], target: [0, 1, 0] }] } })];
+
+        // Act
+        animations.follow(tree);
+        tick(0);
+        tick(500);
+        const drawn = animations.decorate(tree);
+
+        // Assert
+        expect(drawn[0]?.properties.position).toEqual([2.5, 0, 2.5]);
+        expect(drawn[0]?.properties.target).toEqual([0, 0.5, 0]);
+        expect(animations.playing).toBe(1);
+    });
+});
+
+describe('keyframes over a pose (V7 review)', () => {
+    it("should keep the node's own bones that the keys do not name", () => {
+        // Arrange
+        const animation = readAnimation3d({ name: 'keyframes', keys: [{ at: 0, pose: { leg: [0, 0, 0] } }, { at: 1, pose: { leg: [20, 0, 0] } }] })!;
+        const walker = node('mesh', 'walker', { pose: { arm: [0, 0, 45], leg: [5, 0, 0] } });
+
+        // Act
+        const properties = animatedProperties3d(walker, animation, 0.5);
+
+        // Assert
+        expect(properties.pose).toEqual({ arm: [0, 0, 45], leg: [10, 0, 0] });
     });
 });

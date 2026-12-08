@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+- **Texture coordinates, the bump map, skinning, keyframes, paths, sculpt strokes and the animated GLB**
+  (docs/design/stateui-mesh-editor.md, V7). A `custom` geometry's `uvs` become its `uv` attribute, so
+  `material.map` draws on it; `material.bumpMap` (a linear texture) and `bumpScale` (0 to 10) raise its light parts.
+  A mesh's `skin`, `pose` and `springs` deform it on the CPU (`MeshSkin` in `src/skinning.ts`): each vertex
+  follows its two nearest bones, and spring bones swing into their pose on the scheduler, settled under reduced motion.
+  `animate` takes `keyframes` (position, rotation, scale, target and pose between keys) and `path` (even speed along
+  points, `smooth`, `closed`, `face`); a camera plays both. `edit.mode` `sculpt` turns a drag on an interactive
+  custom mesh into one stroke given to `onSculpt` on release. `exportGlb({ animated: true })` samples the motion at 30
+  frames a second (at most 10 s) into glTF animation channels and skins. The chunk gate rose by
+  `MAPS_MOTION_GZIP_BYTES`, `SKINNING_GZIP_BYTES` and `SCULPT_EXPORT_GZIP_BYTES` (owner, 2026-12-07). Tests:
+  `src/geometries.test.ts`, `src/animate.test.ts` ("keyframes and path"), `src/skinning.test.ts`,
+  `src/glbWriter.test.ts` ("writeGlb with frames"), `src/scene3d.browser.test.ts`, `test/texture.browser.test.ts`.
 - **A picture behind the scene** (docs/design/stateui-mesh-editor.md, V6): `Scene3dSettings.backgroundImage` is a file reference of a png, jpeg, gif or webp read with `readFile` like a `material.map` and drawn in place of the `background` colour, filling the canvas and cut to its shape (`SceneGraph.fitBackground`, per frame). `MapTextures` puts a texture on any `MapTarget`; a background that cannot be read draws the colour and is a `file` issue with `node: 'scene3d'` and `path: 'backgroundImage'`. Tests: `test/texture.browser.test.ts` ("scene3d backgroundImage from a picture file").
 - **Moving the pick of a custom mesh** (docs/design/stateui-mesh-editor.md, V3): a mesh in edit mode with a pick shows its `gizmo` at the centre of the picked vertices, on the mesh's own axes, and the handles move, turn and scale those vertices about it with the mesh's `snap` steps (`pickedVertices`, `centreOf`, `reshapeVertices`, `PickChange` in `src/edit.ts`). The mesh is drawn from the moved vertices while a handle is held; on release the new `onGeometry` option gets the whole geometry once; Escape puts the vertices back. Without `onGeometry` the gizmo moves the node. The runtime chunk's size gate is raised by the 1,014 bytes it added. Tests: `src/edit.test.ts`, `test/edit.browser.test.ts`.
 - **Picking the vertices, edges and faces of a custom mesh** (docs/design/stateui-mesh-editor.md, V2): a custom `mesh` with `edit.mode` `vertex`, `edge` or `face` shows its vertices and edges over the scene (`EditOverlay`, `src/edit.ts`, fixed `EDIT_COLORS`), and a press picks the nearest element in front (a vertex within 10 CSS pixels, an edge within 8, or the face hit); Shift adds or takes one out and a press beside the mesh clears the pick. The new `onPick` option is told each changed pick once; without it no mesh is in edit mode. Such a mesh raises no `press` and is not dragged. A bad face of a custom geometry now keeps its place as an empty face, so face indices match `faces`. The runtime chunk's size gate is raised by the 1,932 bytes it added (`runtime-chunk/build.test.ts`). Tests: `src/edit.test.ts`, `test/edit.browser.test.ts`, `src/geometries.test.ts`.

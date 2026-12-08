@@ -51,6 +51,8 @@ export interface CustomParams {
     readonly vertices: readonly Vec3[];
     readonly faces: readonly (readonly number[])[];
     readonly shading: Shading;
+    /** One `[u, v]` per vertex when the geometry has a well-formed `uvs`: a `map` or `bumpMap` can be drawn on it */
+    readonly uvs?: readonly (readonly [number, number])[];
     readonly bad?: number;
 }
 
@@ -133,15 +135,20 @@ function customParams(geometry: { [key: string]: JsonValue }): CustomParams {
         }
     });
     const shading: Shading = geometry.shading === 'smooth' ? 'smooth' : 'flat';
-    return bad === undefined ? { kind: 'custom', vertices, faces, shading } : { kind: 'custom', vertices, faces, shading, bad };
+    const uvList = list(geometry.uvs);
+    const uvs =
+        uvList.length === vertices.length && uvList.every((uv) => Array.isArray(uv) && uv.length === 2 && uv.every((value) => typeof value === 'number' && Number.isFinite(value)))
+            ? (uvList as unknown as (readonly [number, number])[])
+            : undefined;
+    return { kind: 'custom', vertices, faces, shading, ...(uvs !== undefined && { uvs }), ...(bad !== undefined && { bad }) };
 }
 
 /**
  * The three.js geometry of a `custom` geometry: each face a fan of triangles from its first vertex. Flat shading gives
  * every triangle its own corners, so each face shows its own normal; smooth shares the vertices, so normals are
- * averaged where faces meet. No texture coordinates. `userData.faceOf` holds the face of each triangle, for picking
+ * averaged where faces meet. Its `uvs`, when it has them, are its texture coordinates. `userData.faceOf` holds the face of each triangle, for picking
  */
-function customGeometry({ vertices, faces, shading }: CustomParams): BufferGeometry {
+function customGeometry({ vertices, faces, shading, uvs }: CustomParams): BufferGeometry {
     const triangles: number[] = [];
     const faceOf: number[] = [];
     faces.forEach((face, index) => {
@@ -154,12 +161,41 @@ function customGeometry({ vertices, faces, shading }: CustomParams): BufferGeome
     made.userData.faceOf = faceOf;
     if (shading === 'smooth') {
         made.setAttribute('position', new Float32BufferAttribute(vertices.flat(), 3));
+        if (uvs !== undefined) made.setAttribute('uv', new Float32BufferAttribute(uvs.flat(), 2));
         made.setIndex(triangles);
     } else {
         made.setAttribute('position', new Float32BufferAttribute(triangles.flatMap((index) => vertices[index] as Vec3), 3));
+        if (uvs !== undefined) made.setAttribute('uv', new Float32BufferAttribute(triangles.flatMap((index) => uvs[index] as readonly [number, number]), 2));
     }
-    made.computeVertexNormals();
+    if (shading === 'smooth') smoothNormals(made);
+    else made.computeVertexNormals();
     return made;
+}
+
+/**
+ * The normals of an indexed geometry, averaged where faces meet and across vertices at the same place, so a texture
+ * seam (a ring's first vertex repeated with u 1, V7) shades smooth with no line along it
+ */
+export function smoothNormals(geometry: BufferGeometry): void {
+    geometry.computeVertexNormals();
+    if (geometry.getIndex() === null) return;
+    const positions = geometry.getAttribute('position');
+    const normals = geometry.getAttribute('normal');
+    const groups = new Map<string, number[]>();
+    for (let index = 0; index < positions.count; index += 1) {
+        const key = `${positions.getX(index)},${positions.getY(index)},${positions.getZ(index)}`;
+        const group = groups.get(key);
+        if (group === undefined) groups.set(key, [index]);
+        else group.push(index);
+    }
+    for (const group of groups.values()) {
+        if (group.length < 2) continue;
+        let [x, y, z] = [0, 0, 0];
+        for (const index of group) [x, y, z] = [x + normals.getX(index), y + normals.getY(index), z + normals.getZ(index)];
+        const length = Math.hypot(x, y, z) || 1;
+        for (const index of group) normals.setXYZ(index, x / length, y / length, z / length);
+    }
+    normals.needsUpdate = true;
 }
 
 /** Makes the three.js geometry of clamped sizes (`geometryParams`) */

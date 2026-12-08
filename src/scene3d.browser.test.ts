@@ -103,7 +103,25 @@ describe('createScene3d', () => {
         expect(scene.hit(76, 42)?.path).toBe(shape.path);
     });
 
-    it('should tell the bad face of a custom geometry and a map it cannot draw once, and draw the rest', () => {
+    it('should draw a skinned mesh in its pose, and at rest again without the skin', () => {
+        // Arrange: a bar from y 0 to 2, its upper half on its own bone
+        const geometry = { kind: 'custom', vertices: [[0, 0, 0], [0.2, 0, 0], [0.2, 1, 0], [0, 1, 0], [0.2, 2, 0], [0, 2, 0]], faces: [[0, 1, 2, 3], [3, 2, 4, 5]] };
+        const skin = { bones: { lower: { head: [0.1, 0, 0], tail: [0.1, 1, 0] }, upper: { parent: 'lower', head: [0.1, 1, 0], tail: [0.1, 2, 0] } } };
+        const bar = node('mesh', 'bar', { geometry, skin, pose: { upper: [0, 0, 90] } });
+
+        // Act
+        scene.update([bar]);
+        const bent = scene.boundsOf(bar.path);
+        scene.update([node('mesh', 'bar', { geometry })]);
+
+        // Assert: the upper half lies along -x
+        expect(bent?.min[0]).toBeLessThan(-0.8);
+        expect(bent?.max[1]).toBeLessThan(1.3);
+        const rest = scene.boundsOf(bar.path)!;
+        expect([...rest.min, ...rest.max].map((n) => Math.round(n * 1000) / 1000 + 0)).toEqual([0, 0, 0, 0.2, 2, 0]);
+    });
+
+    it('should tell the bad face of a custom geometry and a map it cannot draw without uvs once, and draw the rest', () => {
         // Arrange
         const issues: unknown[] = [];
         const told = createScene3d(host, { onIssue: (issue) => issues.push(issue) });

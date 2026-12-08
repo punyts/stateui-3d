@@ -240,6 +240,59 @@ describe('mesh material.map from a picture file in Chromium (G3.7c)', () => {
         expect(scene.info().memory.textures).toBe(before);
         expect(scene.info().maps).toEqual({ loading: 0, loaded: 0 });
     });
+
+    it('should draw the picture on a custom geometry by its uvs, and tell no_uvs only without them', async () => {
+        // Arrange: the 2 by 2 plane as a custom quad, uv (0, 0) at the bottom-left
+        const geometry = { kind: 'custom', vertices: [[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], faces: [[0, 1, 2, 3]], uvs: [[0, 0], [1, 0], [1, 1], [0, 1]] };
+
+        // Act
+        await draw(scene, [eye(), fill(), wall({ map: picture('plan') }, 'wall', { geometry })], BLACK_BG);
+
+        // Assert
+        expectColor(pixelAt(host, 0.35, 0.35), RED);
+        expectColor(pixelAt(host, 0.65, 0.65), GREY);
+        expect(issues).toEqual([]);
+
+        // Act: the uvs go
+        await draw(scene, [eye(), fill(), wall({ map: picture('plan'), bumpMap: picture('other') }, 'wall', { geometry: { kind: 'custom', vertices: geometry.vertices, faces: geometry.faces } })], BLACK_BG);
+
+        // Assert: one issue for both maps, and the plane in its plain colour
+        expect(issues).toEqual([{ kind: 'geometry', path: WALL, node: 'mesh', reason: 'no_uvs' }]);
+        expectColor(pixelAt(host, 0.35, 0.35), [255, 255, 255, 255]);
+    });
+
+    it('should shade a bumpMap as height, by bumpScale, without its colours showing', async () => {
+        // Arrange: upright black and white stripes 4 pixels wide, whose edges are steep slopes, lit by one light from
+        // the front
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 64;
+        const context = canvas.getContext('2d') as CanvasRenderingContext2D;
+        context.fillStyle = '#000000';
+        context.fillRect(0, 0, 64, 64);
+        context.fillStyle = '#ffffff';
+        for (let x = 0; x < 64; x += 8) context.fillRect(x, 0, 4, 64);
+        files.ramp = await (await new Promise<Blob>((resolve) => canvas.toBlob((made) => resolve(made as Blob), 'image/png'))).arrayBuffer();
+        const sun = node('light', 'sun', { kind: 'directional', position: [0, 0, 5] });
+        const lit = async (material: Record<string, JsonValue>): Promise<number> => {
+            await draw(scene, [eye(), sun, wall({ roughness: 1, metalness: 0, ...material })], BLACK_BG);
+            // A row of pixels across the middle of the wall: the edges of the stripes darken some of them
+            return Array.from({ length: 41 }, (_, step) => pixelAt(host, 0.3 + step * 0.01, 0.5)[0] as number);
+        };
+        const darkest = (row: readonly number[]): number => Math.min(...row);
+
+        // Act
+        const flat = await lit({});
+        const bumped = await lit({ bumpMap: picture('ramp'), bumpScale: 10 });
+        const none = await lit({ bumpMap: picture('ramp'), bumpScale: 0 });
+
+        // Assert: the slope turns the surface from the light; at a scale of 0 it reads flat
+        expect(darkest(bumped)).toBeLessThan(darkest(flat) - 20);
+        expect(Math.max(...none.map((value, at) => Math.abs(value - (flat[at] as number))))).toBeLessThanOrEqual(2);
+        expect(reads).toEqual(['ramp']);
+        expect(issues).toEqual([]);
+        expect(scene.info().maps).toEqual({ loading: 0, loaded: 1 });
+    });
 });
 
 describe('scene3d backgroundImage from a picture file in Chromium', () => {

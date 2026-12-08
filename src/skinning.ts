@@ -1,0 +1,291 @@
+import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
+import type { BufferAttribute, BufferGeometry } from 'three';
+import type { JsonValue } from './tree.js';
+import { smoothNormals } from './geometries.js';
+
+/*
+ * A mesh's skeleton (docs/design/stateui-mesh-editor.md, V7): `skin` gives bones by name, each with a `head` and a
+ * `tail` in the mesh's own space and an optional `parent`; `pose` turns bones by `[rx, ry, rz]` degrees (Euler XYZ)
+ * about their heads. A bone's world transform is its parent's, times a move to its head from the parent's head, times
+ * its rotation: the logic engine's `posedBones` and `reach` reckon the same way. The skinning runs on the CPU: the posed
+ * vertices are written into the geometry, so bounds, hits and picks see the mesh as it is drawn. Each vertex follows its
+ * two nearest bones, weighted by the inverse fourth power of the distance to each bone's segment. A bone in `springs` lags
+ * behind where its pose puts it and swings there, stepped in the scheduler's frames
+ */
+
+/** At most this many bones, as the logic engine's `MAX_SKIN_BONES` */
+export const MAX_SKIN_BONES = 32;
+
+/** The bones a vertex follows */
+export const BONES_PER_VERTEX = 2;
+
+/** Below this a spring is at rest */
+const SPRING_REST = 1e-4;
+
+/** A spring's defaults: how hard it pulls to its pose, how much of its speed it loses each second */
+export const SPRING_STIFFNESS = 120;
+export const SPRING_DAMPING = 12;
+/** The most stiffness and damping a spring takes */
+export const MAX_SPRING_STIFFNESS = 2_000;
+export const MAX_SPRING_DAMPING = 100;
+/** The longest step a spring moves in, in seconds: a longer frame is moved in parts */
+const SPRING_STEP = 1 / 120;
+
+type Vec3 = readonly [number, number, number];
+
+export interface Bone {
+    readonly name: string;
+    /** The index of its parent among the bones (parents come first), or -1 */
+    readonly parent: number;
+    readonly head: Vec3;
+    readonly tail: Vec3;
+}
+
+export interface Spring {
+    readonly stiffness: number;
+    readonly damping: number;
+}
+
+const isRecord = (value: JsonValue | undefined): value is Record<string, JsonValue> => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const isVector3 = (value: JsonValue | undefined): value is [number, number, number] =>
+    Array.isArray(value) && value.length === 3 && value.every((n) => typeof n === 'number' && Number.isFinite(n));
+
+/** The bones of a `skin`, parents before children; undefined when it is not a well-formed skeleton */
+export function readSkin(value: JsonValue | undefined): readonly Bone[] | undefined {
+    if (!isRecord(value) || !isRecord(value.bones)) return undefined;
+    const given = value.bones;
+    const names = Object.keys(given);
+    if (names.length === 0 || names.length > MAX_SKIN_BONES) return undefined;
+    const bones: Bone[] = [];
+    const index = new Map<string, number>();
+    // Parents first: each pass places the bones whose parent is placed; a pass that places none means a cycle or a stray parent
+    let left = names;
+    while (left.length > 0) {
+        const next: string[] = [];
+        for (const name of left) {
+            const bone = given[name];
+            if (!isRecord(bone) || !isVector3(bone.head) || !isVector3(bone.tail)) return undefined;
+            const parent = bone.parent;
+            if (parent !== undefined && typeof parent !== 'string') return undefined;
+            if (parent !== undefined && !index.has(parent)) {
+                next.push(name);
+                continue;
+            }
+            index.set(name, bones.length);
+            bones.push({ name, parent: parent === undefined ? -1 : index.get(parent)!, head: bone.head, tail: bone.tail });
+        }
+        if (next.length === left.length) return undefined;
+        left = next;
+    }
+    return bones;
+}
+
+/** The bone rotations of a `pose` in degrees; a value that is not a vector is left out */
+export function readPose(value: JsonValue | undefined): ReadonlyMap<string, Vec3> {
+    if (!isRecord(value)) return new Map();
+    return new Map(Object.entries(value).filter((entry): entry is [string, [number, number, number]] => isVector3(entry[1])));
+}
+
+/** The springs of a mesh's `springs`, by bone name: `stiffness` and `damping` of each, kept positive */
+export function readSprings(value: JsonValue | undefined): ReadonlyMap<string, Spring> {
+    if (!isRecord(value)) return new Map();
+    const positive = (n: JsonValue | undefined, fallback: number, most: number): number => (typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.min(n, most) : fallback);
+    return new Map(
+        Object.entries(value).map(([name, spring]) => [
+            name,
+            {
+                stiffness: positive(isRecord(spring) ? spring.stiffness : undefined, SPRING_STIFFNESS, MAX_SPRING_STIFFNESS),
+                damping: positive(isRecord(spring) ? spring.damping : undefined, SPRING_DAMPING, MAX_SPRING_DAMPING)
+            }
+        ])
+    );
+}
+
+/** The distance from a point to the segment from `a` to `b` */
+function segmentDistance(x: number, y: number, z: number, a: Vec3, b: Vec3): number {
+    const [ax, ay, az] = a;
+    const [dx, dy, dz] = [b[0] - ax, b[1] - ay, b[2] - az];
+    const length = dx * dx + dy * dy + dz * dz;
+    const t = length === 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / length));
+    return Math.hypot(x - ax - dx * t, y - ay - dy * t, z - az - dz * t);
+}
+
+/** For each vertex, its `BONES_PER_VERTEX` nearest bones and their weights, which sum to 1 */
+export function skinWeights(rest: ArrayLike<number>, bones: readonly Bone[]): { indices: Uint8Array; weights: Float32Array } {
+    const count = rest.length / 3;
+    const indices = new Uint8Array(count * BONES_PER_VERTEX);
+    const weights = new Float32Array(count * BONES_PER_VERTEX);
+    const distances = new Float64Array(bones.length);
+    for (let vertex = 0; vertex < count; vertex += 1) {
+        const [x, y, z] = [rest[vertex * 3]!, rest[vertex * 3 + 1]!, rest[vertex * 3 + 2]!];
+        bones.forEach((bone, index) => (distances[index] = segmentDistance(x, y, z, bone.head, bone.tail)));
+        const nearest = [...bones.keys()].sort((a, b) => distances[a]! - distances[b]!).slice(0, BONES_PER_VERTEX);
+        const raw = nearest.map((index) => 1 / (distances[index]! ** 4 + 1e-9));
+        const total = raw.reduce((sum, w) => sum + w, 0);
+        nearest.forEach((index, slot) => {
+            indices[vertex * BONES_PER_VERTEX + slot] = index;
+            weights[vertex * BONES_PER_VERTEX + slot] = raw[slot]! / total;
+        });
+    }
+    return { indices, weights };
+}
+
+/** Where a spring's tail is and how fast it goes, in the mesh's own space */
+interface SpringState {
+    readonly at: Vector3;
+    readonly speed: Vector3;
+}
+
+const DEGREES = Math.PI / 180;
+
+/**
+ * A mesh's skeleton at work: holds the rest positions of its geometry and the weights, and writes the posed positions
+ * into the geometry. The same skin on a new geometry takes the new geometry's rest positions
+ */
+export class MeshSkin {
+    private bones: readonly Bone[] = [];
+    private signature = '';
+    private pose: ReadonlyMap<string, Vec3> = new Map();
+    private springs: ReadonlyMap<string, Spring> = new Map();
+    private readonly states = new Map<string, SpringState>();
+    private geometry: BufferGeometry | undefined;
+    private rest: Float32Array | undefined;
+    private binding: { indices: Uint8Array; weights: Float32Array } | undefined;
+
+    /**
+     * What a GLB export writes of the skin: the bones, the pose drawn now, the geometry's rest positions and each
+     * vertex's bones and weights; undefined without bones
+     */
+    get exported(): { bones: readonly Bone[]; pose: ReadonlyMap<string, Vec3>; rest: Float32Array; indices: Uint8Array; weights: Float32Array } | undefined {
+        if (this.rest === undefined || this.bones.length === 0) return undefined;
+        this.binding ??= skinWeights(this.rest, this.bones);
+        return { bones: this.bones, pose: this.pose, rest: this.rest, ...this.binding };
+    }
+
+    /** True while a spring swings: `step` has frames to play */
+    get swinging(): boolean {
+        return this.moving;
+    }
+
+    private moving = false;
+
+    /** Takes a mesh's `skin`, `pose` and `springs` and its geometry; draws the pose (springs where they were) */
+    set(geometry: BufferGeometry, skin: JsonValue | undefined, pose: JsonValue | undefined, springs: JsonValue | undefined): void {
+        const signature = JSON.stringify(skin ?? null);
+        if (geometry !== this.geometry) {
+            this.geometry = geometry;
+            this.rest = new Float32Array((geometry.getAttribute('position') as BufferAttribute).array);
+            this.binding = undefined;
+        }
+        if (signature !== this.signature) {
+            this.signature = signature;
+            this.bones = readSkin(skin) ?? [];
+            this.binding = undefined;
+            this.states.clear();
+        }
+        this.pose = readPose(pose);
+        this.springs = readSprings(springs);
+        for (const name of [...this.states.keys()]) if (!this.springs.has(name)) this.states.delete(name);
+        this.draw(0);
+    }
+
+    /** Moves the springs on by `seconds` and draws; false once every spring is at rest */
+    step(seconds: number): boolean {
+        this.draw(Math.min(seconds, 0.05));
+        return this.moving;
+    }
+
+    /** Puts every spring where its pose puts it, at rest, and draws */
+    settle(): void {
+        this.states.clear();
+        this.draw(0);
+        this.moving = false;
+    }
+
+    /** Puts the rest positions back into the geometry: the mesh without its skin */
+    release(): void {
+        if (this.geometry !== undefined && this.rest !== undefined && this.bones.length > 0) this.write(this.rest);
+        this.bones = [];
+        this.signature = '';
+        this.states.clear();
+        this.moving = false;
+    }
+
+    /** The posed bone matrices (springs moved on by `seconds`) and the vertices they put where */
+    private draw(seconds: number): void {
+        const { geometry, rest, bones } = this;
+        if (geometry === undefined || rest === undefined || bones.length === 0) return;
+        this.binding ??= skinWeights(rest, bones);
+        const worlds: Matrix4[] = [];
+        const skins: Matrix4[] = [];
+        let moving = false;
+        for (const bone of bones) {
+            const parent = bone.parent < 0 ? undefined : bones[bone.parent]!;
+            const local = new Matrix4().makeTranslation(...(parent === undefined ? bone.head : ([0, 1, 2].map((k) => bone.head[k]! - parent.head[k]!) as [number, number, number])));
+            const angles = this.pose.get(bone.name);
+            if (angles !== undefined) local.multiply(new Matrix4().makeRotationFromEuler(new Euler(angles[0] * DEGREES, angles[1] * DEGREES, angles[2] * DEGREES, 'XYZ')));
+            const world = parent === undefined ? local : worlds[bone.parent]!.clone().multiply(local);
+            const spring = this.springs.get(bone.name);
+            if (spring !== undefined) moving = this.swing(bone, world, spring, seconds) || moving;
+            worlds.push(world);
+            skins.push(world.clone().multiply(new Matrix4().makeTranslation(-bone.head[0], -bone.head[1], -bone.head[2])));
+        }
+        this.moving = moving;
+        const { indices, weights } = this.binding;
+        const posed = new Float32Array(rest.length);
+        const point = new Vector3();
+        const sum = new Vector3();
+        for (let vertex = 0; vertex < rest.length / 3; vertex += 1) {
+            sum.set(0, 0, 0);
+            for (let slot = 0; slot < BONES_PER_VERTEX; slot += 1) {
+                const weight = weights[vertex * BONES_PER_VERTEX + slot]!;
+                if (weight === 0) continue;
+                point.fromArray(rest, vertex * 3).applyMatrix4(skins[indices[vertex * BONES_PER_VERTEX + slot]!]!);
+                sum.addScaledVector(point, weight);
+            }
+            sum.toArray(posed, vertex * 3);
+        }
+        this.write(posed);
+    }
+
+    /**
+     * Moves a spring bone's tail toward where its pose puts it (`seconds` 0: no time passes) and turns the bone's world
+     * matrix about its head from the posed tail to the swinging one; true while it still moves
+     */
+    private swing(bone: Bone, world: Matrix4, spring: Spring, seconds: number): boolean {
+        const head = new Vector3().setFromMatrixPosition(world);
+        const target = new Vector3(bone.tail[0] - bone.head[0], bone.tail[1] - bone.head[1], bone.tail[2] - bone.head[2]).applyMatrix4(world);
+        let state = this.states.get(bone.name);
+        if (state === undefined) {
+            state = { at: target.clone(), speed: new Vector3() };
+            this.states.set(bone.name, state);
+        }
+        // In steps of at most SPRING_STEP, so a stiff spring stays stable through a slow frame
+        const parts = Math.ceil(seconds / SPRING_STEP);
+        for (let part = 0; part < parts; part += 1) {
+            const dt = seconds / parts;
+            const pull = target.clone().sub(state.at).multiplyScalar(spring.stiffness);
+            state.speed.addScaledVector(pull, dt).multiplyScalar(Math.exp(-spring.damping * dt));
+            state.at.addScaledVector(state.speed, dt);
+        }
+        const from = target.clone().sub(head).normalize();
+        const to = state.at.clone().sub(head).normalize();
+        if (from.lengthSq() > 0 && to.lengthSq() > 0) {
+            const turn = new Matrix4().makeRotationFromQuaternion(new Quaternion().setFromUnitVectors(from, to));
+            const about = new Matrix4().makeTranslation(head.x, head.y, head.z).multiply(turn).multiply(new Matrix4().makeTranslation(-head.x, -head.y, -head.z));
+            world.premultiply(about);
+        }
+        return state.at.distanceTo(target) > SPRING_REST || state.speed.length() > SPRING_REST;
+    }
+
+    private write(positions: Float32Array): void {
+        const geometry = this.geometry!;
+        const attribute = geometry.getAttribute('position') as BufferAttribute;
+        (attribute.array as Float32Array).set(positions);
+        attribute.needsUpdate = true;
+        smoothNormals(geometry);
+        geometry.computeBoundingBox();
+        geometry.computeBoundingSphere();
+    }
+}

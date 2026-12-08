@@ -128,6 +128,23 @@ describe('custom geometry', () => {
         expect(geometry.getAttribute('position').count).toBe(0);
         geometry.dispose();
     });
+
+    it('should draw uvs one per vertex, smooth or flat, and leave out uvs that do not match the vertices', () => {
+        // Arrange
+        const quad = { kind: 'custom', vertices: [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], faces: [[0, 1, 2, 3]], uvs: [[0, 0], [1, 0], [1, 1], [0, 1]] };
+
+        // Act
+        const smooth = createGeometry(geometryParams({ ...quad, shading: 'smooth' }));
+        const flat = createGeometry(geometryParams(quad));
+        const short = geometryParams({ ...quad, uvs: [[0, 0]] });
+
+        // Assert
+        expect([...smooth.getAttribute('uv').array]).toEqual([0, 0, 1, 0, 1, 1, 0, 1]);
+        expect(flat.getAttribute('uv').count).toBe(6);
+        expect(short).not.toHaveProperty('uvs');
+        smooth.dispose();
+        flat.dispose();
+    });
 });
 
 describe('materialParams', () => {
@@ -135,19 +152,41 @@ describe('materialParams', () => {
 
     it('should be a matte white for no material', () => {
         // Act and assert
-        expect(materialParams(undefined, resolve)).toEqual({ color: '#ffffff', metalness: 0, roughness: 1, opacity: 1, emissive: undefined });
+        expect(materialParams(undefined, resolve)).toEqual({ color: '#ffffff', metalness: 0, roughness: 1, opacity: 1, emissive: undefined, bumpScale: 1 });
     });
 
-    it('should resolve colours and tokens and keep numbers in 0..1', () => {
+    it('should resolve colours and tokens and keep numbers in 0..1, and bumpScale in 0..10', () => {
         // Act
-        const params = materialParams({ color: '{color.accent.base}', metalness: 2, roughness: -1, opacity: 0.5, emissive: '#110000' }, resolve);
+        const params = materialParams({ color: '{color.accent.base}', metalness: 2, roughness: -1, opacity: 0.5, emissive: '#110000', bumpScale: 40 }, resolve);
 
         // Assert
-        expect(params).toEqual({ color: '#3b82f6', metalness: 1, roughness: 0, opacity: 0.5, emissive: '#110000' });
+        expect(params).toEqual({ color: '#3b82f6', metalness: 1, roughness: 0, opacity: 0.5, emissive: '#110000', bumpScale: 10 });
     });
 
     it('should be white for a colour that resolves to nothing', () => {
         // Act and assert
         expect(materialParams({ color: '{color.missing}' }, resolve).color).toBe('#ffffff');
+    });
+});
+
+describe('smooth normals at a seam (V7 review)', () => {
+    it('should give vertices at the same place one normal, so a texture seam shades with no line', () => {
+        // Arrange: a bent strip whose middle column is two vertices at the same place, as a ring's seam
+        const geometry = createGeometry(
+            geometryParams({
+                kind: 'custom',
+                vertices: [[0, 0, 0], [1, 0, 0.5], [1, 0, 0.5], [2, 0, 0], [0, 1, 0], [1, 1, 0.5], [1, 1, 0.5], [2, 1, 0]],
+                faces: [[0, 1, 5, 4], [2, 3, 7, 6]],
+                shading: 'smooth'
+            })
+        );
+
+        // Act
+        const normals = geometry.getAttribute('normal');
+        const at = (index: number): number[] => [normals.getX(index), normals.getY(index), normals.getZ(index)].map((n) => Math.round(n * 1000) / 1000 + 0);
+
+        // Assert
+        expect(at(1)).toEqual(at(2));
+        expect(at(1)).toEqual([0, 0, 1]);
     });
 });

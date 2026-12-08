@@ -15,6 +15,8 @@ export interface MaterialParams {
     readonly opacity: number;
     /** The colour the surface gives off by itself; undefined for none (black) */
     readonly emissive: string | undefined;
+    /** How deep the `bumpMap` reads, 0 to 10 (1 by default) */
+    readonly bumpScale: number;
 }
 
 const isObject = (value: JsonValue | undefined): value is { [key: string]: JsonValue } => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -25,7 +27,7 @@ const unit = (value: JsonValue | undefined, fallback: number): number =>
 /**
  * The parameters of a `mesh`'s `material` value: `color` resolved by `resolve` (white when unset or unresolved),
  * `metalness`, `roughness` and `opacity` kept in 0..1 (defaults 0, 1 and 1), `emissive` resolved (none when unset).
- * `map` (a picture file) is read and drawn by `MapTextures` (`textures.ts`, G3.7c). Pure, apart from what `resolve` does
+ * `bumpScale` kept in 0..10 (1). `map` and `bumpMap` (picture files) are read and drawn by `MapTextures` (`textures.ts`, G3.7c). Pure, apart from what `resolve` does
  */
 export function materialParams(value: JsonValue | undefined, resolve: ColorResolver): MaterialParams {
     const material = isObject(value) ? value : {};
@@ -38,7 +40,8 @@ export function materialParams(value: JsonValue | undefined, resolve: ColorResol
         metalness: unit(material.metalness, DEFAULT_METALNESS),
         roughness: unit(material.roughness, DEFAULT_ROUGHNESS),
         opacity: unit(material.opacity, 1),
-        emissive: colour('emissive')
+        emissive: colour('emissive'),
+        bumpScale: typeof material.bumpScale === 'number' && Number.isFinite(material.bumpScale) ? Math.min(10, Math.max(0, material.bumpScale)) : 1
     };
 }
 
@@ -55,6 +58,7 @@ export function applyMaterial(material: MeshStandardMaterial, params: MaterialPa
     material.metalness = params.metalness;
     material.roughness = params.roughness;
     material.opacity = params.opacity;
+    material.bumpScale = params.bumpScale;
     const transparent = params.opacity < 1;
     if (material.transparent !== transparent) {
         material.transparent = transparent;

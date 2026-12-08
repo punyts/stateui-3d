@@ -1,4 +1,5 @@
-import { SRGBColorSpace, Texture } from 'three';
+import { NoColorSpace, SRGBColorSpace, Texture } from 'three';
+import type { MeshStandardMaterial } from 'three';
 import { BITMAP_OPTIONS } from './models.js';
 import type { ModelHooks } from './scene.js';
 import type { JsonValue, Node3dKind } from './tree.js';
@@ -35,7 +36,52 @@ export function mapSource(material: JsonValue | undefined): MapSource {
 export interface MapTarget {
     map: Texture | null;
     needsUpdate: boolean;
+    /** A texture of data, not colour (a bump map): read as stored, not as sRGB */
+    readonly linear?: boolean;
 }
+
+/** A material's `bumpMap` as a target: a linear texture; a change of it compiles the material again */
+function bumpTarget(material: MeshStandardMaterial): MapTarget {
+    return {
+        linear: true,
+        get map() {
+            return material.bumpMap;
+        },
+        set map(texture: Texture | null) {
+            material.bumpMap = texture;
+        },
+        get needsUpdate() {
+            return false;
+        },
+        set needsUpdate(value: boolean) {
+            if (value) material.needsUpdate = true;
+        }
+    };
+}
+
+/** The owner of a mesh's or repeat's `bumpMap` among the maps: its state path, which its issues name */
+export const bumpOwner = (owner: string): string => `${owner}.material.bumpMap`;
+
+const fieldOf = (value: JsonValue | undefined, name: string): JsonValue | undefined =>
+    typeof value === 'object' && value !== null && !Array.isArray(value) ? value[name] : undefined;
+
+/**
+ * Sets a material's `map` and `bumpMap` from its `material` value, each read as a picture file; `uvless` (a custom
+ * geometry without `uvs`) reads neither
+ */
+export function setMaterialMaps(textures: MapTextures, owner: string, node: Node3dKind, value: JsonValue | undefined, material: MeshStandardMaterial, uvless: boolean): void {
+    textures.set(owner, node, uvless ? undefined : value, material);
+    textures.set(bumpOwner(owner), node, uvless ? undefined : { map: fieldOf(value, 'bumpMap') ?? null }, bumpTarget(material));
+}
+
+/** Frees both maps of an owner */
+export function releaseMaterialMaps(textures: MapTextures, owner: string): void {
+    textures.release(owner);
+    textures.release(bumpOwner(owner));
+}
+
+/** Whether a material value asks for a `map` or a `bumpMap` */
+export const asksForMaps = (value: JsonValue | undefined): boolean => mapSource(value).kind !== 'none' || mapSource({ map: fieldOf(value, 'bumpMap') ?? null }).kind !== 'none';
 
 /** One `map` read or drawn for one owner: what it asked for, the target it goes on, the abort of its read and its texture */
 interface MapLoad {
@@ -125,7 +171,7 @@ export class MapTextures {
                         }
                         const texture = new Texture(bitmap);
                         texture.flipY = false;
-                        texture.colorSpace = SRGBColorSpace;
+                        texture.colorSpace = load.material.linear === true ? NoColorSpace : SRGBColorSpace;
                         texture.needsUpdate = true;
                         load.texture = texture;
                         setMap(load.material, texture);
