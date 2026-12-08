@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **Skin weights bend at a joint.** Fix: a child bone passes its weight to its parent for a vertex before its head and over the first `JOINT_BLEND` (30%) of its length, so a lifted leg no longer tears the chest. Test: `src/skinning.test.ts` ("should give a vertex before a child bone to its parent").
 - **repeat3d draws copies of different looks.** Copies of a row that differ in `geometry`, the rest of `material`,
   `castShadow` or `receiveShadow` draw in looks of their own (`MAX_ROW_LOOKS`, 64), one `InstancedMesh` per look and
   part, where the first copy's were used for all. A hit still gives the copy by `instanceId`, and moving one copy writes

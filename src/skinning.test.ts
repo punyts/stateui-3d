@@ -48,6 +48,23 @@ describe('skinWeights', () => {
         expect(weights[8]).toBeGreaterThan(0.99);
         expect((weights[0] ?? 0) + (weights[1] ?? 0)).toBeCloseTo(1);
     });
+
+    it('should give a vertex before a child bone to its parent, and share one just past the joint', () => {
+        // Arrange: a body along x, and a leg hanging from it at x 0, its head at y -0.2
+        const bones = readSkin({ bones: { body: { head: [-1, 0, 0], tail: [1, 0, 0] }, leg: { parent: 'body', head: [0, -0.2, 0], tail: [0, -1.2, 0] } } })!;
+        // A point on the belly just above the leg's head, one at the joint, one well down the leg
+        const points = [0, -0.15, 0, 0.02, -0.3, 0, 0, -0.9, 0];
+
+        // Act
+        const { indices, weights } = skinWeights(points, bones);
+        const legWeight = (vertex: number): number => [0, 1].reduce((sum, slot) => sum + (indices[vertex * 2 + slot] === 1 ? weights[vertex * 2 + slot]! : 0), 0);
+
+        // Assert: the belly follows the body, the joint both, the lower leg the leg
+        expect(legWeight(0)).toBe(0);
+        expect(legWeight(1)).toBeGreaterThan(0.2);
+        expect(legWeight(1)).toBeLessThan(0.9);
+        expect(legWeight(2)).toBeGreaterThan(0.99);
+    });
 });
 
 describe('MeshSkin', () => {

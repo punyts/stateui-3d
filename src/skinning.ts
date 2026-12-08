@@ -9,7 +9,8 @@ import { smoothNormals } from './geometries.js';
  * about their heads. A bone's world transform is its parent's, times a move to its head from the parent's head, times
  * its rotation: the logic engine's `posedBones` and `reach` reckon the same way. The skinning runs on the CPU: the posed
  * vertices are written into the geometry, so bounds, hits and picks see the mesh as it is drawn. Each vertex follows its
- * two nearest bones, weighted by the inverse fourth power of the distance to each bone's segment. A bone in `springs` lags
+ * two bones of most weight (`skinWeights`): the inverse fourth power of the distance to each bone's segment, passed from
+ * a child bone to its parent about their joint. A bone in `springs` lags
  * behind where its pose puts it and swings there, stepped in the scheduler's frames
  */
 
@@ -102,30 +103,47 @@ export function readSprings(value: JsonValue | undefined): ReadonlyMap<string, S
     );
 }
 
-/** The distance from a point to the segment from `a` to `b` */
-function segmentDistance(x: number, y: number, z: number, a: Vec3, b: Vec3): number {
+/** The distance from a point to the segment from `a` to `b`, and where along it the point falls (0 at a, 1 at b, unclamped) */
+function segmentDistance(x: number, y: number, z: number, a: Vec3, b: Vec3): { distance: number; along: number } {
     const [ax, ay, az] = a;
     const [dx, dy, dz] = [b[0] - ax, b[1] - ay, b[2] - az];
     const length = dx * dx + dy * dy + dz * dz;
-    const t = length === 0 ? 0 : Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / length));
-    return Math.hypot(x - ax - dx * t, y - ay - dy * t, z - az - dz * t);
+    const along = length === 0 ? 1 : ((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / length;
+    const t = Math.max(0, Math.min(1, along));
+    return { distance: Math.hypot(x - ax - dx * t, y - ay - dy * t, z - az - dz * t), along };
 }
 
-/** For each vertex, its `BONES_PER_VERTEX` nearest bones and their weights, which sum to 1 */
+/** How far along a child bone (a share of its length) its weight passes from its parent to itself */
+export const JOINT_BLEND = 0.3;
+
+/**
+ * For each vertex, the `BONES_PER_VERTEX` bones of most weight and their weights, which sum to 1. A bone's weight is the
+ * inverse fourth power of the vertex's distance to its segment; a child bone passes it to its parent for a vertex before
+ * its head, and part of it over the first `JOINT_BLEND` of its length, so the skin about a joint bends and does not tear
+ */
 export function skinWeights(rest: ArrayLike<number>, bones: readonly Bone[]): { indices: Uint8Array; weights: Float32Array } {
     const count = rest.length / 3;
     const indices = new Uint8Array(count * BONES_PER_VERTEX);
     const weights = new Float32Array(count * BONES_PER_VERTEX);
-    const distances = new Float64Array(bones.length);
+    const raw = new Float64Array(bones.length);
     for (let vertex = 0; vertex < count; vertex += 1) {
         const [x, y, z] = [rest[vertex * 3]!, rest[vertex * 3 + 1]!, rest[vertex * 3 + 2]!];
-        bones.forEach((bone, index) => (distances[index] = segmentDistance(x, y, z, bone.head, bone.tail)));
-        const nearest = [...bones.keys()].sort((a, b) => distances[a]! - distances[b]!).slice(0, BONES_PER_VERTEX);
-        const raw = nearest.map((index) => 1 / (distances[index]! ** 4 + 1e-9));
-        const total = raw.reduce((sum, w) => sum + w, 0);
-        nearest.forEach((index, slot) => {
+        const segments = bones.map((bone) => segmentDistance(x, y, z, bone.head, bone.tail));
+        segments.forEach((segment, index) => (raw[index] = 1 / (segment.distance ** 4 + 1e-9)));
+        // Parents come before their children: from the last bone back, each passes its parent the share it gives up
+        for (let index = bones.length - 1; index >= 0; index -= 1) {
+            const parent = bones[index]!.parent;
+            if (parent < 0) continue;
+            const t = Math.max(0, Math.min(1, segments[index]!.along / JOINT_BLEND));
+            const kept = t * t * (3 - 2 * t);
+            raw[parent] = raw[parent]! + raw[index]! * (1 - kept);
+            raw[index] = raw[index]! * kept;
+        }
+        const heaviest = [...bones.keys()].sort((a, b) => raw[b]! - raw[a]!).slice(0, BONES_PER_VERTEX);
+        const total = heaviest.reduce((sum, index) => sum + raw[index]!, 0);
+        heaviest.forEach((index, slot) => {
             indices[vertex * BONES_PER_VERTEX + slot] = index;
-            weights[vertex * BONES_PER_VERTEX + slot] = raw[slot]! / total;
+            weights[vertex * BONES_PER_VERTEX + slot] = raw[index]! / total;
         });
     }
     return { indices, weights };
