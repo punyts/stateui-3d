@@ -175,7 +175,9 @@ export class MeshSkin {
         const signature = JSON.stringify(skin ?? null);
         if (geometry !== this.geometry) {
             this.geometry = geometry;
-            this.rest = new Float32Array((geometry.getAttribute('position') as BufferAttribute).array);
+            // A mesh whose geometry is not set yet has no positions: it is skinned again when its geometry comes
+            const position = geometry.getAttribute('position') as BufferAttribute | undefined;
+            this.rest = position === undefined ? undefined : new Float32Array(position.array);
             this.binding = undefined;
         }
         if (signature !== this.signature) {

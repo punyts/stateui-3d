@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **A skin set before the geometry no longer throws.** Fix: `MeshSkin.set` waits for a geometry with positions; the mesh is skinned when its geometry comes. Test: `src/skinning.test.ts` ("should wait for a geometry without positions").
+- **`face` on a path keeps the node upright.** Fix: the rotation gets its z angle, so a node moving toward -z is no longer turned over. Test: `src/animate.test.ts` ("should keep a node upright on a path toward -z and up a slope").
 - **Texture coordinates, the bump map, skinning, keyframes, paths, sculpt strokes and the animated GLB**
   (docs/design/stateui-mesh-editor.md, V7). A `custom` geometry's `uvs` become its `uv` attribute, so
   `material.map` draws on it; `material.bumpMap` (a linear texture) and `bumpScale` (0 to 10) raise its light parts.

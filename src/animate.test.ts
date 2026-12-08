@@ -1,3 +1,4 @@
+import { Euler, MathUtils, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { BOB_HEIGHT, DEFAULT_ANIMATION_DURATION, PULSE_GROWTH, animatedProperties3d, createAnimations3d, readAnimation3d } from './animate.js';
 import type { Animations3d } from './animate.js';
@@ -296,6 +297,26 @@ describe('keyframes and path', () => {
         expect(round(first.rotation)).toEqual([0, 90, 0]);
         expect(round(second.position)).toEqual([1, 0, 1]);
         expect(round(second.rotation)).toEqual([0, 0, 0]);
+    });
+
+    it('should keep a node upright on a path toward -z and up a slope', () => {
+        // Arrange: back along -z, then up and across
+        const animation = readAnimation3d({ name: 'path', path: [[0, 0, 0], [0, 0, -2], [2, 1, -4]], face: true })!;
+        const box = node('mesh', 'box', {});
+        const turned = (rotation: JsonValue | undefined, vector: Vector3): number[] => {
+            const [x, y, z] = (rotation as number[]).map((angle) => MathUtils.degToRad(angle));
+            return round(vector.clone().applyEuler(new Euler(x, y, z, 'XYZ')).toArray() as unknown as JsonValue).map((n) => n + 0);
+        };
+
+        // Act
+        const back = animatedProperties3d(box, animation, 0.2).rotation;
+        const climb = animatedProperties3d(box, animation, 0.8).rotation;
+
+        // Assert: +z points the way it moves and +y stays up, with no roll
+        expect(turned(back, new Vector3(0, 0, 1))).toEqual([0, 0, -1]);
+        expect(turned(back, new Vector3(0, 1, 0))).toEqual([0, 1, 0]);
+        expect(turned(climb, new Vector3(0, 0, 1))).toEqual(round([2 / 3, 1 / 3, -2 / 3]));
+        expect(turned(climb, new Vector3(1, 0, 0))[1]).toBeCloseTo(0, 2);
     });
 
     it('should pass through the points of a smooth path, and come back to the first of a closed one', () => {

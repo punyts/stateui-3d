@@ -69,6 +69,21 @@ describe('MeshSkin', () => {
         expect(positions(geometry)).toEqual(positions(bar()));
     });
 
+    it('should wait for a geometry without positions, then skin the one that comes', () => {
+        // Arrange: the skin reaches the mesh before its geometry
+        const skin = new MeshSkin();
+        const empty = new BufferGeometry();
+        const geometry = bar();
+
+        // Act
+        skin.set(empty, SKIN, { upper: [0, 0, 90] }, undefined);
+        skin.set(geometry, SKIN, { upper: [0, 0, 90] }, undefined);
+
+        // Assert: nothing was drawn on the empty geometry; the bar is bent
+        expect(empty.getAttribute('position')).toBeUndefined();
+        expect(positions(geometry)[4]?.[0]).toBeCloseTo(-1, 1);
+    });
+
     it('should carry a child with its parent', () => {
         // Arrange
         const geometry = bar();

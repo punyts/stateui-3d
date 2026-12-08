@@ -170,7 +170,7 @@ function keyframeProperties(node: Scene3dTree, keys: readonly Keyframe3d[], p: n
 
 /**
  * Where a `path` has the node at `p`, by distance along it, and with `face` the rotation in degrees (XYZ) that turns
- * its +z along the way it moves (a camera: its `target` one unit ahead)
+ * its +z along the way it moves and keeps it upright (a camera: its `target` one unit ahead)
  */
 function pathProperties(node: Scene3dTree, path: NonNullable<Animation3d['path']>, face: boolean, p: number): Record<string, JsonValue> {
     const { points, lengths } = path;
@@ -187,9 +187,10 @@ function pathProperties(node: Scene3dTree, path: NonNullable<Animation3d['path']
     const length = Math.hypot(...delta) || 1;
     const [dx, dy, dz] = delta.map((d) => d / length) as [number, number, number];
     if (node.kind === 'camera') return { position, target: [position[0]! + dx, position[1]! + dy, position[2]! + dz] };
-    // R = Rx(a) Ry(b) turns +z to (sin b, -sin a cos b, cos a cos b)
+    // The turn Ry(yaw) Rx(pitch), which keeps the node upright, as XYZ angles: without the z angle a node moving
+    // toward -z would be turned over
     const degrees = 180 / Math.PI;
-    return { position, rotation: [Math.atan2(-dy, dz) * degrees + 0, Math.asin(Math.max(-1, Math.min(1, dx))) * degrees + 0, 0] };
+    return { position, rotation: [Math.atan2(-dy, dz) * degrees + 0, Math.asin(Math.max(-1, Math.min(1, dx))) * degrees + 0, Math.atan2(dx * dy, dz) * degrees + 0] };
 }
 
 /**
