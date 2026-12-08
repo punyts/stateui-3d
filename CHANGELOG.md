@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- **Fur that looks like hair: tapered strands, droop and a length by bone.** Each cell of the strand grid holds one
+  round strand, moved off the grid by a hash, that tapers to a point at its own height; it goes from root to tip colour
+  along its length and is a little lighter or darker than its neighbours, where a strand was a square texel shaded by
+  shell. `fur.droop` (0 to 1, 0.3 by default) is how far a tip hangs. `fur.bones` scales the length on a skinned mesh
+  by the weights of each vertex's bones (`furScales`, the `furScale` vertex attribute), so a face can be clipped short
+  under a long coat; it is made again only when the geometry, the skin's binding or the bones change. The runtime
+  chunk gate rose by the measured 438 bytes gzipped (`FUR_STRANDS_GZIP_BYTES`). Tests: `src/fur.test.ts` (bounds,
+  `furScales`, "should give a skinned mesh a furScale attribute from fur.bones, and full length to a mesh without
+  bones").
 - **A bone looks at the camera.** A mesh's `look` (`{ bone, most }`) turns that bone of its `skin` toward the camera on
   top of its pose, in every frame the camera moves: about y, then up or down, from the mesh's front (+z), each at most
   `most` degrees (`LOOK_MOST`, 60), with no roll. Its children, the groups that follow them and a spring on the bone go

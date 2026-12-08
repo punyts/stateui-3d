@@ -629,6 +629,13 @@ export class SceneGraph {
         this.skins.set(path, skin);
         skin.set(object.geometry as BufferGeometry, properties.skin, properties.pose, properties.springs, properties.look);
         object.userData.skin = skin;
+        if (object.children.length > 0) this.fur(entry, object);
+    }
+
+    /** Draws a mesh's fur; a skinned mesh's lets `fur.bones` scale its length (docs/design/stateui-3d-fur-and-speed.md) */
+    private fur(entry: Entry, object: Mesh): void {
+        const params = furParams(entry.tree.properties.material, this.resolve);
+        setFur(object, params, (object.material as MeshStandardMaterial).color, this.convert, params?.bones === undefined ? undefined : this.skins.get(entry.tree.path)?.exported);
     }
 
     /** Sets one property of a node on its object */
@@ -693,8 +700,7 @@ export class SceneGraph {
                 applyMaterial(object.material as MeshStandardMaterial, materialParams(value, this.resolve), this.convert);
                 // G3.7c: the map's file is read once; the same file again (a colour change, a restyle) keeps its texture
                 setMaterialMaps(this.maps, tree.path, tree.kind, value, object.material as MeshStandardMaterial, this.uvless(tree.path, object, value));
-                // The fur's shells, one instanced draw (docs/design/stateui-3d-fur-and-speed.md)
-                setFur(object, furParams(value, this.resolve), (object.material as MeshStandardMaterial).color, this.convert);
+                this.fur(entry, object);
             } else if (name === 'castShadow' || name === 'receiveShadow') {
                 // Drawn once a light has `shadows` (the renderer's shadow map is turned on then)
                 object[name] = value === true;
