@@ -7,8 +7,8 @@
   one update range. Tests: `src/instances.test.ts` ("repeat3d looks").
 - **Fur.** `material.fur` `{ length, density, curl, shells, color, tipColor }` draws shell fur as one `InstancedMesh` of
   the mesh geometry, one instance a shell, with a `MeshStandardMaterial` patched in `onBeforeCompile` and a noise
-  texture made in code (`src/fur.ts`, docs/design/stateui-3d-fur-and-speed.md). The chunk is over its gate by 1,328
-  bytes until the owner decides. Tests: `src/fur.test.ts`.
+  texture made in code (`src/fur.ts`, docs/design/stateui-3d-fur-and-speed.md). The chunk gate rose by 1,489 bytes for looks
+  and fur (`LOOKS_FUR_GZIP_BYTES`, owner, 2026-12-07). Tests: `src/fur.test.ts`.
 - **A transform change rebuilds no geometry.** No code change: `src/transform.test.ts` counts `createGeometry` calls
   over twenty steps of a walking model.
 - **A skin set before the geometry no longer throws.** Fix: `MeshSkin.set` waits for a geometry with positions; the mesh is skinned when its geometry comes. Test: `src/skinning.test.ts` ("should wait for a geometry without positions").

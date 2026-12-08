@@ -41,8 +41,13 @@ const SKINNING_GZIP_BYTES = 1_763;
  * (owner, 2026-12-07; docs/design/stateui-mesh-editor.md, V7)
  */
 const SCULPT_EXPORT_GZIP_BYTES = 1_964;
+/**
+ * What repeat3d looks (398) and fur (1,091) added, measured when they were built: the gate was raised by it (owner,
+ * 2026-12-07; docs/design/stateui-3d-fur-and-speed.md)
+ */
+const LOOKS_FUR_GZIP_BYTES = 1_489;
 const GZIP_LIMIT =
-    Math.floor(G3_1_GZIP_BYTES * 1.15) + GIZMO_GZIP_BYTES + MESH_PICK_GZIP_BYTES + MESH_MOVE_GZIP_BYTES + MAPS_MOTION_GZIP_BYTES + SKINNING_GZIP_BYTES + SCULPT_EXPORT_GZIP_BYTES;
+    Math.floor(G3_1_GZIP_BYTES * 1.15) + GIZMO_GZIP_BYTES + MESH_PICK_GZIP_BYTES + MESH_MOVE_GZIP_BYTES + MAPS_MOTION_GZIP_BYTES + SKINNING_GZIP_BYTES + SCULPT_EXPORT_GZIP_BYTES + LOOKS_FUR_GZIP_BYTES;
 
 describe('buildRuntimeChunk', () => {
     let dir: string;
