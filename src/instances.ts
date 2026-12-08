@@ -265,8 +265,7 @@ export class InstanceLayout {
 /**
  * The properties of a repeat's row that every instance shares: the geometry, the material but its colour (its `map`
  * among it, G3.7c: one texture for every instance, tinted by each instance's colour), and the
- * shadow flags. They are taken from the first copy; the `scene3d` component reports a row whose copies differ in one
- * (`SUI-RUN-DRAW`). Each instance has its own `position`, `rotation`, `scale`, `visible`/`hidden` and `material.color`
+ * shadow flags: copies that differ in one are drawn in looks of their own (`RepeatRows`). Each instance has its own `position`, `rotation`, `scale`, `visible`/`hidden` and `material.color`
  */
 export const SHARED_ROW_PROPERTIES = ['geometry', 'material', 'castShadow', 'receiveShadow'] as const;
 
@@ -481,14 +480,67 @@ export function rowParts(copy: Scene3dTree): string[] {
     return parts;
 }
 
+/** The most looks a `repeat3d`'s rows are drawn in: the copies past it are drawn in the last look */
+export const MAX_ROW_LOOKS = 64;
+
 /**
- * The three.js side of one `repeat3d` (docs/design/stateui-3d-group-rows.md): one `RepeatInstances` per mesh of its row
- * (`rowParts` of the first copy), all in the repeat's group. A mesh row has one part, the row; a `group3d` row one per
- * mesh below it, each placed under the groups above it in its copy. A part's map is read at the template's path of the
- * part (`<repeat>.row.children.<key>…`). A part the copies no longer have is freed
+ * What every instance of one look shares, for each mesh of a copy (`rowParts`): its place, geometry, material but its
+ * colour, and shadow flags (`SHARED_ROW_PROPERTIES`). Copies with the same look are instances of the same meshes. Pure
+ */
+export function rowLook(copy: Scene3dTree): JsonValue[] {
+    return rowParts(copy).map((part) => {
+        const tree = partOf(copy, part)?.tree;
+        const properties = tree?.properties ?? {};
+        // The colour is each instance's own: a material of a colour alone is no material
+        const { color: _color, ...rest } = isObject(properties.material) ? properties.material : {};
+        const material = isObject(properties.material) ? (Object.keys(rest).length > 0 ? rest : null) : (properties.material ?? null);
+        return [part, properties.geometry ?? null, material, properties.castShadow === true, properties.receiveShadow === true];
+    });
+}
+
+/**
+ * The instances of one look of a repeat's rows: one `RepeatInstances` per mesh of its copies (`rowParts` of the first)
+ */
+class RowLook {
+    readonly parts = new Map<string, RepeatInstances>();
+
+    constructor(
+        readonly look: JsonValue[],
+        private readonly make: (part: string) => RepeatInstances
+    ) {}
+
+    sync(copies: readonly Scene3dTree[]): void {
+        const first = copies[0];
+        if (first !== undefined) {
+            const wanted = rowParts(first);
+            for (const [part, instances] of this.parts) {
+                if (wanted.includes(part)) continue;
+                instances.dispose();
+                this.parts.delete(part);
+            }
+            for (const part of wanted) if (!this.parts.has(part)) this.parts.set(part, this.make(part));
+        }
+        for (const instances of this.parts.values()) instances.sync(copies);
+    }
+
+    dispose(): void {
+        for (const instances of this.parts.values()) instances.dispose();
+        this.parts.clear();
+    }
+}
+
+/**
+ * The three.js side of one `repeat3d` (docs/design/stateui-3d-group-rows.md, docs/design/stateui-3d-fur-and-speed.md):
+ * the copies sorted into looks (`rowLook`), each look one `RepeatInstances` per mesh of its row, all in the repeat's
+ * group. When every copy has the same look, as for rows that differ only in place, turn, size, colour and whether they
+ * show, a mesh row is one instanced mesh, one draw. A copy whose geometry or material differs is drawn in a look of its
+ * own, with every copy of that look, so mixed rows are drawn as written. A mesh row has one part, the row; a `group3d`
+ * row one per mesh below it, each placed under the groups above it in its copy. The first look reads the part's map at
+ * the template's path (`<repeat>.row.children.<key>…`); the other looks draw without one. A look or part the copies no
+ * longer have is freed
  */
 export class RepeatRows {
-    private readonly parts = new Map<string, RepeatInstances>();
+    private looks: RowLook[] = [];
     /** The copies last synced, as the records have them (a drag draws one moved, and puts it back from these) */
     private copies: readonly Scene3dTree[] = [];
 
@@ -499,41 +551,58 @@ export class RepeatRows {
         private readonly maps?: { readonly textures: MapTextures; readonly path: string; readonly onIssue?: (reason: string) => void }
     ) {}
 
-    /** The instances of a part (`''` for a mesh row) */
+    /** The instances of a part (`''` for a mesh row) of the first look */
     partAt(part: string): RepeatInstances | undefined {
-        return this.parts.get(part);
+        return this.looks[0]?.parts.get(part);
     }
 
-    /** The instanced mesh of the first part while it draws (a mesh row's one mesh) */
+    /** The number of looks the copies are drawn in */
+    get lookCount(): number {
+        return this.looks.length;
+    }
+
+    /** The instanced mesh of the first part of the first look while it draws (a mesh row's one mesh when every copy looks the same) */
     get instanced(): InstancedMesh | undefined {
-        return this.parts.values().next().value?.instanced;
+        return this.looks[0]?.parts.values().next().value?.instanced;
     }
 
-    /** The number of instances drawn, every part's */
+    /** The number of instances drawn, every look's and part's */
     get count(): number {
         let count = 0;
-        for (const part of this.parts.values()) count += part.count;
+        for (const look of this.looks) for (const part of look.parts.values()) count += part.count;
         return count;
     }
 
     /** Draws the copies (the repeat node's `children`, in record order), touching only what changed */
     sync(copies: readonly Scene3dTree[]): void {
         this.copies = copies;
-        const first = copies[0];
-        if (first !== undefined) {
-            const wanted = rowParts(first);
-            for (const [part, instances] of this.parts) {
-                if (wanted.includes(part)) continue;
-                instances.dispose();
-                this.parts.delete(part);
-            }
-            for (const part of wanted) {
-                if (this.parts.has(part)) continue;
-                const maps = this.maps === undefined ? undefined : { textures: this.maps.textures, path: part === '' ? this.maps.path : `${this.maps.path}.row${part}` };
-                this.parts.set(part, new RepeatInstances(this.group, this.resolve, this.convert, maps, part));
-            }
+        this.draw(copies);
+    }
+
+    /** Sorts the copies into looks, keeping a look whose copies still have it, and syncs each */
+    private draw(copies: readonly Scene3dTree[]): void {
+        const sorted: { look: JsonValue[]; copies: Scene3dTree[] }[] = [];
+        for (const copy of copies) {
+            const look = rowLook(copy);
+            const found = sorted.find((each) => sameValue(each.look, look)) ?? (sorted.length >= MAX_ROW_LOOKS ? sorted[sorted.length - 1] : undefined);
+            if (found !== undefined) found.copies.push(copy);
+            else sorted.push({ look, copies: [copy] });
         }
-        for (const instances of this.parts.values()) instances.sync(copies);
+        const kept = new Set<RowLook>();
+        const next = sorted.map(({ look, copies: own }, index) => {
+            const old = this.looks.find((each) => !kept.has(each) && sameValue(each.look, look)) ?? this.looks.find((each) => !kept.has(each) && !sorted.some((other) => sameValue(other.look, each.look)));
+            const row = old ?? new RowLook(look, (part) => this.makePart(part, index === 0));
+            kept.add(row);
+            return { row, own };
+        });
+        for (const look of this.looks) if (!kept.has(look)) look.dispose();
+        this.looks = next.map(({ row }) => row);
+        for (const { row, own } of next) row.sync(own);
+    }
+
+    private makePart(part: string, withMaps: boolean): RepeatInstances {
+        const maps = this.maps === undefined || !withMaps ? undefined : { textures: this.maps.textures, path: part === '' ? this.maps.path : `${this.maps.path}.row${part}`, onIssue: this.maps.onIssue };
+        return new RepeatInstances(this.group, this.resolve, this.convert, maps, part);
     }
 
     /**
@@ -562,13 +631,12 @@ export class RepeatRows {
             at === below
                 ? { ...node, properties: { ...node.properties, [property]: [...(value as Vector3Tuple)] } }
                 : { ...node, children: node.children.map((child) => moved(child, `${at}.children.${child.key}`)) };
-        const copies = value === undefined ? this.copies : this.copies.map((copy) => (copy.key === key ? moved(copy, '') : copy));
-        for (const instances of this.parts.values()) instances.sync(copies);
+        this.draw(value === undefined ? this.copies : this.copies.map((copy) => (copy.key === key ? moved(copy, '') : copy)));
     }
 
     /** Resolves every part's colours again (a theme or mode change) */
     restyle(): void {
-        for (const instances of this.parts.values()) instances.restyle();
+        for (const look of this.looks) for (const instances of look.parts.values()) instances.restyle();
     }
 
     /**
@@ -578,19 +646,21 @@ export class RepeatRows {
     boundsOf(rest: string): Box3 | undefined {
         const [key, below] = splitRest(rest);
         let found: Box3 | undefined;
-        for (const [part, instances] of this.parts) {
-            if (below !== '' && part !== below && !part.startsWith(`${below}.`)) continue;
-            const bounds = instances.boundsOf(key);
-            if (bounds === undefined) continue;
-            found = found === undefined ? bounds : found.union(bounds);
+        for (const look of this.looks) {
+            for (const [part, instances] of look.parts) {
+                if (below !== '' && part !== below && !part.startsWith(`${below}.`)) continue;
+                const bounds = instances.boundsOf(key);
+                if (bounds === undefined) continue;
+                found = found === undefined ? bounds : found.union(bounds);
+            }
         }
         return found;
     }
 
-    /** Frees every part */
+    /** Frees every look */
     dispose(): void {
-        for (const instances of this.parts.values()) instances.dispose();
-        this.parts.clear();
+        for (const look of this.looks) look.dispose();
+        this.looks = [];
     }
 }
 

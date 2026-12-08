@@ -556,3 +556,88 @@ describe('dragging copies (docs/design/stateui-3d-drag-copies.md)', () => {
         expect(centre(graph, `${REPEAT}.rows.b.children.head`)).toEqual([5, 1, 13]);
     });
 });
+
+describe('repeat3d looks (docs/design/stateui-3d-fur-and-speed.md)', () => {
+    const rows = (): { group: Group; rows: RepeatRows } => {
+        const group = new Group();
+        return { group, rows: new RepeatRows(group, literal, createColorConverter(undefined)) };
+    };
+    const meshes = (group: Group): InstancedMesh[] => group.children.filter((child): child is InstancedMesh => child instanceof InstancedMesh);
+
+    it('should draw 1,000 rows of one geometry and material as one instanced mesh', () => {
+        // Arrange
+        const { group, rows: repeat } = rows();
+
+        // Act
+        repeat.sync(copies(1000));
+
+        // Assert
+        expect(meshes(group)).toHaveLength(1);
+        expect(group.children).toHaveLength(1);
+        expect(meshes(group)[0]?.count).toBe(1000);
+        expect(repeat.lookCount).toBe(1);
+    });
+
+    it('should write only the matrix of the one row that moved', () => {
+        // Arrange
+        const { group, rows: repeat } = rows();
+        const all = copies(1000);
+        repeat.sync(all);
+        const mesh = meshes(group)[0] as InstancedMesh;
+        mesh.instanceMatrix.clearUpdateRanges();
+        mesh.instanceMatrix.onUploadCallback();
+        const before = mesh.instanceMatrix.version;
+
+        // Act
+        repeat.sync(all.map((each) => (each.key === 'r500' ? copy('r500', { position: [0, 9, 0], material: { color: '#ff0000' } }) : each)));
+
+        // Assert
+        expect(meshes(group)[0]).toBe(mesh);
+        expect(mesh.instanceMatrix.updateRanges).toEqual([{ start: 500 * 16, count: 16 }]);
+        expect(mesh.instanceMatrix.version).toBe(before + 1);
+        expect(mesh.getMatrixAt(500, new Matrix4()).elements[13]).toBe(9);
+    });
+
+    it('should draw rows of another geometry or material in draw objects of their own, rows that look the same together', () => {
+        // Arrange
+        const { group, rows: repeat } = rows();
+        const mixed = [
+            copy('a', { position: [0, 0, 0] }),
+            copy('b', { position: [2, 0, 0], geometry: { kind: 'sphere' } }),
+            copy('c', { position: [4, 0, 0], material: { color: '#00ff00', opacity: 0.5 } }),
+            copy('d', { position: [6, 0, 0], material: { color: '#0000ff' } })
+        ];
+
+        // Act
+        repeat.sync(mixed);
+        const drawn = meshes(group).map((mesh) => [mesh.geometry.type, mesh.count]);
+        repeat.sync(mixed.filter((each) => each.key !== 'b'));
+
+        // Assert: a and d differ only in colour, an instance's own
+        expect(drawn).toEqual([
+            ['BoxGeometry', 2],
+            ['SphereGeometry', 1],
+            ['BoxGeometry', 1]
+        ]);
+        expect(meshes(group)).toHaveLength(2);
+        expect(repeat.count).toBe(3);
+        expect(repeat.boundsOf('c')?.getCenter(new Vector3()).toArray()).toEqual([4, 0, 0]);
+    });
+
+    it('should give the row a ray hits, in any look', () => {
+        // Arrange
+        const { group, rows: repeat } = rows();
+        repeat.sync([copy('box', { position: [-2, 0, 0] }), copy('ball', { position: [2, 0, 0], geometry: { kind: 'sphere' } }), copy('box2', { position: [0, 0, 0] })]);
+        group.updateMatrixWorld(true);
+        const hitAt = (x: number): string | undefined => {
+            const [hit] = new Raycaster(new Vector3(x, 0, 5), new Vector3(0, 0, -1)).intersectObject(group, true);
+            return (hit?.object.userData.layout as InstanceLayout | undefined)?.keyAt(hit?.instanceId ?? -1);
+        };
+
+        // Act
+        const hits = [hitAt(-2), hitAt(0), hitAt(2)];
+
+        // Assert
+        expect(hits).toEqual(['box', 'box2', 'ball']);
+    });
+});

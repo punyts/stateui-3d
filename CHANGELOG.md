@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- **repeat3d draws copies of different looks.** Copies of a row that differ in `geometry`, the rest of `material`,
+  `castShadow` or `receiveShadow` draw in looks of their own (`MAX_ROW_LOOKS`, 64), one `InstancedMesh` per look and
+  part, where the first copy's were used for all. A hit still gives the copy by `instanceId`, and moving one copy writes
+  one update range. Tests: `src/instances.test.ts` ("repeat3d looks").
+- **Fur.** `material.fur` `{ length, density, curl, shells, color, tipColor }` draws shell fur as one `InstancedMesh` of
+  the mesh geometry, one instance a shell, with a `MeshStandardMaterial` patched in `onBeforeCompile` and a noise
+  texture made in code (`src/fur.ts`, docs/design/stateui-3d-fur-and-speed.md). The chunk is over its gate by 1,328
+  bytes until the owner decides. Tests: `src/fur.test.ts`.
+- **A transform change rebuilds no geometry.** No code change: `src/transform.test.ts` counts `createGeometry` calls
+  over twenty steps of a walking model.
 - **A skin set before the geometry no longer throws.** Fix: `MeshSkin.set` waits for a geometry with positions; the mesh is skinned when its geometry comes. Test: `src/skinning.test.ts` ("should wait for a geometry without positions").
 - **`face` on a path keeps the node upright.** Fix: the rotation gets its z angle, so a node moving toward -z is no longer turned over. Test: `src/animate.test.ts` ("should keep a node upright on a path toward -z and up a slope").
 - **Texture coordinates, the bump map, skinning, keyframes, paths, sculpt strokes and the animated GLB**

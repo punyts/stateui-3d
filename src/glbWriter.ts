@@ -159,7 +159,8 @@ export function writeGlb(root: Object3D, frames?: GlbFrames): ArrayBuffer {
     const tint = new Color();
     root.traverseVisible((object) => {
         const mesh = object as Mesh;
-        if (mesh.isMesh !== true || Array.isArray(mesh.material)) return;
+        // A fur's shells are drawn by the scene's shader, which a GLB cannot carry: the mesh is exported without them
+        if (mesh.isMesh !== true || Array.isArray(mesh.material) || mesh.userData.fur !== undefined) return;
         const base = (mesh.material as MeshStandardMaterial).color ?? new Color(1, 1, 1);
         const instanced = mesh as InstancedMesh;
         if (instanced.isInstancedMesh !== true) {

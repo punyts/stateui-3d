@@ -2,6 +2,7 @@ import { AmbientLight, Color, DirectionalLight, Fog, Group, HemisphereLight, Mat
 import type { Box3, BufferGeometry, Light, LightShadow, Material, Object3D, Texture } from 'three';
 import { diffTrees, flattenTree } from './diff.js';
 import { environmentPreset, fogParams } from './environment.js';
+import { followGeometry, furParams, releaseFur, setFur } from './fur.js';
 import type { EnvironmentLight, EnvironmentName } from './environment.js';
 import { createGeometry, geometryParams } from './geometries.js';
 import { applyMaterial, materialParams } from './materials.js';
@@ -497,6 +498,7 @@ export class SceneGraph {
         // G3.6b: a label's texture, material and quad
         this.labels.release(path);
         if (object instanceof Mesh) {
+            releaseFur(object);
             (object.geometry as BufferGeometry).dispose();
             disposeMaterial(object.material as Material);
         }
@@ -626,6 +628,7 @@ export class SceneGraph {
                 const old = object.geometry as BufferGeometry;
                 const params = geometryParams(value);
                 object.geometry = createGeometry(params);
+                followGeometry(object);
                 old.dispose();
                 if (params.kind === 'custom' && params.bad !== undefined) this.hooks.onIssue?.({ kind: 'geometry', path: tree.path, node: 'mesh', reason: `bad_face: ${params.bad}` });
                 // A custom geometry without uvs has no texture coordinates: its material is set again when that changes
@@ -642,6 +645,8 @@ export class SceneGraph {
                 applyMaterial(object.material as MeshStandardMaterial, materialParams(value, this.resolve), this.convert);
                 // G3.7c: the map's file is read once; the same file again (a colour change, a restyle) keeps its texture
                 setMaterialMaps(this.maps, tree.path, tree.kind, value, object.material as MeshStandardMaterial, this.uvless(tree.path, object, value));
+                // The fur's shells, one instanced draw (docs/design/stateui-3d-fur-and-speed.md)
+                setFur(object, furParams(value, this.resolve), (object.material as MeshStandardMaterial).color, this.convert);
             } else if (name === 'castShadow' || name === 'receiveShadow') {
                 // Drawn once a light has `shadows` (the renderer's shadow map is turned on then)
                 object[name] = value === true;
