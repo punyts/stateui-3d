@@ -8,6 +8,7 @@ import { applyMaterial, materialParams } from './materials.js';
 import { ModelError, disposeModel, parseModel } from './models.js';
 import { RepeatRows } from './instances.js';
 import { MapTextures, mapSource } from './textures.js';
+import type { MapTarget } from './textures.js';
 import { Labels } from './labels.js';
 import type { LabelHooks } from './labels.js';
 import { sameValue } from './diff.js';
@@ -48,8 +49,11 @@ export interface Scene3dIssue {
     /** The state path of the node */
     readonly path: string;
     readonly reason: string;
-    /** The kind of the node (`model`, or `mesh` and `repeat3d` for a map, G3.7c); unset is a `model` */
-    readonly node?: Node3dKind;
+    /**
+     * The kind of the node (`model`, or `mesh` and `repeat3d` for a map, G3.7c); unset is a `model`. `scene3d` is the
+     * scene's own `backgroundImage`, whose `path` is that property's name
+     */
+    readonly node?: Node3dKind | 'scene3d';
 }
 
 /**
@@ -109,6 +113,9 @@ export const lightIntensity = (value: JsonValue | undefined): number => Math.min
 /** The position a light stands at when the node sets none (the `light` shape's default) */
 const LIGHT_POSITION: [number, number, number] = [5, 10, 5];
 
+/** The owner of the scene's `backgroundImage` among the maps, and the `path` of its issues */
+const BACKGROUND_IMAGE = 'backgroundImage';
+
 /**
  * The three.js side of a scene: one object per node, keyed by the node's path, made and changed property by property
  * from the difference between the last tree and the next (`diffTrees`), so a changed `position` touches one object.
@@ -132,6 +139,22 @@ export class SceneGraph {
     private readonly repeats = new Map<string, RepeatRows>();
     /** The textures of the meshes' and repeats' `material.map`s (G3.7c), by the node's path */
     private readonly maps: MapTextures;
+    /** The colour behind the scene, drawn while no `backgroundImage` is */
+    private backgroundColor: Color | null = null;
+    /** The scene's `backgroundImage`: its texture, once drawn, takes the place of the background colour */
+    private readonly backdrop: MapTarget = ((graph: SceneGraph) => {
+        let map: Texture | null = null;
+        return {
+            needsUpdate: false,
+            get map() {
+                return map;
+            },
+            set map(texture: Texture | null) {
+                map = texture;
+                graph.scene.background = texture ?? graph.backgroundColor;
+            }
+        };
+    })(this);
     /** The text sprites of the `label3d` nodes (G3.6b), by the node's path */
     readonly labels: Labels;
 
@@ -145,6 +168,20 @@ export class SceneGraph {
         this.maps = new MapTextures(hooks);
         // G3.6b: a label with no `color` takes the scene's `labelColor`
         this.labels = new Labels(resolve, { ...labelHooks, defaultColor: () => this.settings.labelColor });
+    }
+
+    /**
+     * Cuts the `backgroundImage` to the canvas's shape (`width / height`), as CSS's `cover` does: it fills the canvas
+     * and its middle shows. Called before each frame is drawn
+     */
+    fitBackground(aspect: number): void {
+        const texture = this.backdrop.map;
+        const image = texture?.image as { width?: number; height?: number } | undefined;
+        if (texture === null || image?.width === undefined || image.height === undefined || image.height === 0 || !(aspect > 0)) return;
+        const ratio = aspect / (image.width / image.height);
+        const [x, y] = ratio > 1 ? [1, 1 / ratio] : [ratio, 1];
+        texture.repeat.set(x, y);
+        texture.offset.set((1 - x) / 2, (1 - y) / 2);
     }
 
     /** The tree last given to `sync` */
@@ -306,7 +343,10 @@ export class SceneGraph {
                 ? undefined
                 : this.convert(preset.background)
             : this.color(settings.background);
-        this.scene.background = background ?? null;
+        this.backgroundColor = background ?? null;
+        this.scene.background = this.backdrop.map ?? this.backgroundColor;
+        // Read as a material's map is: `mapSource` takes the `map` of the value
+        this.maps.set(BACKGROUND_IMAGE, 'scene3d', settings.backgroundImage === undefined ? undefined : { map: settings.backgroundImage }, this.backdrop);
         const fog = fogParams(settings.fog);
         if (fog === undefined) {
             this.fog = undefined;

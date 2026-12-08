@@ -241,3 +241,66 @@ describe('mesh material.map from a picture file in Chromium (G3.7c)', () => {
         expect(scene.info().maps).toEqual({ loading: 0, loaded: 0 });
     });
 });
+
+describe('scene3d backgroundImage from a picture file in Chromium', () => {
+    /** A PNG of 64 by 16 pixels in four upright stripes from left to right: red, green, blue, sRGB 128 grey */
+    async function stripes(): Promise<ArrayBuffer> {
+        const canvas = document.createElement('canvas');
+        canvas.width = 64;
+        canvas.height = 16;
+        const context = canvas.getContext('2d') as CanvasRenderingContext2D;
+        ['#ff0000', '#00ff00', '#0000ff', '#808080'].forEach((colour, index) => {
+            context.fillStyle = colour;
+            context.fillRect(index * 16, 0, 16, 16);
+        });
+        const blob = await new Promise<Blob>((resolve) => canvas.toBlob((made) => resolve(made as Blob), 'image/png'));
+        return blob.arrayBuffer();
+    }
+
+    let host: HTMLElement;
+    let scene: Scene3d;
+    let issues: Scene3dIssue[];
+
+    beforeEach(async () => {
+        // A canvas twice as tall as wide: the 4 by 1 picture is cut to its middle eighth (the green and blue stripes)
+        host = document.createElement('div');
+        host.style.width = '50px';
+        host.style.height = '100px';
+        document.body.append(host);
+        issues = [];
+        const files: Record<string, ArrayBuffer> = { sky: await stripes() };
+        scene = createScene3d(host, {
+            readFile: (id) => (files[id] === undefined ? Promise.reject({ code: 'not_found' }) : Promise.resolve((files[id] as ArrayBuffer).slice(0))),
+            onIssue: (issue) => issues.push(issue)
+        });
+    });
+
+    afterEach(() => {
+        scene.dispose();
+        host.remove();
+    });
+
+    it('should draw the picture behind the scene cut to the canvas, and the colour again when it goes', async () => {
+        // Act
+        await draw(scene, [eye()], { ...BLACK_BG, backgroundImage: picture('sky') });
+        const left = pixelAt(host, 0.1, 0.5);
+        const right = pixelAt(host, 0.9, 0.5);
+        await draw(scene, [eye()], BLACK_BG);
+
+        // Assert: green and blue fill the canvas edge to edge, red and grey are cut off
+        expectColor(left, GREEN);
+        expectColor(right, BLUE);
+        expectColor(pixelAt(host, 0.1, 0.5), [0, 0, 0, 255]);
+        expect(issues).toEqual([]);
+        expect(scene.info().maps).toEqual({ loading: 0, loaded: 0 });
+    });
+
+    it('should draw the colour and tell a file issue of the scene for a missing picture', async () => {
+        // Act
+        await draw(scene, [eye()], { ...BLACK_BG, backgroundImage: picture('gone') });
+
+        // Assert
+        expectColor(pixelAt(host, 0.5, 0.5), [0, 0, 0, 255]);
+        expect(issues).toEqual([{ kind: 'file', path: 'backgroundImage', node: 'scene3d', reason: 'not_found' }]);
+    });
+});

@@ -550,6 +550,7 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
             graph.recompile();
         }
         const camera = currentCamera();
+        graph.fitBackground(aspect());
         webgl.render(graph.scene, camera);
         // G3.8: the proxies follow the nodes and the camera of this frame
         placeProxies(camera);

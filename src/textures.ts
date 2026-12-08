@@ -1,5 +1,4 @@
 import { SRGBColorSpace, Texture } from 'three';
-import type { MeshStandardMaterial } from 'three';
 import { BITMAP_OPTIONS } from './models.js';
 import type { ModelHooks } from './scene.js';
 import type { JsonValue, Node3dKind } from './tree.js';
@@ -29,12 +28,21 @@ export function mapSource(material: JsonValue | undefined): MapSource {
     return TEXTURE_FILE_TYPES.includes(type) ? { kind: 'file', id: map.id, type } : { kind: 'refused' };
 }
 
-/** One `map` read or drawn for one owner: what it asked for, the material it goes on, the abort of its read and its texture */
+/**
+ * What a map's texture is put on: a mesh's material (its `map`), or the scene's background image (`backgroundImage`),
+ * whose `map` setter draws it behind the scene
+ */
+export interface MapTarget {
+    map: Texture | null;
+    needsUpdate: boolean;
+}
+
+/** One `map` read or drawn for one owner: what it asked for, the target it goes on, the abort of its read and its texture */
 interface MapLoad {
     /** The id of the file, or `refused` for a value that is not read */
     readonly key: string;
     readonly abort: AbortController;
-    material: MeshStandardMaterial;
+    material: MapTarget;
     texture?: Texture;
     done: boolean;
 }
@@ -77,7 +85,7 @@ export class MapTextures {
      * Sets the `map` of an owner's material from its `material` value: keeps the texture of the same file (and puts it
      * on `material`, which may be another object than before), else frees it and reads the new file
      */
-    set(owner: string, node: Node3dKind, value: JsonValue | undefined, material: MeshStandardMaterial): void {
+    set(owner: string, node: Node3dKind | 'scene3d', value: JsonValue | undefined, material: MapTarget): void {
         const source = mapSource(value);
         const key = source.kind === 'file' ? source.id : source.kind;
         const current = this.loads.get(owner);
@@ -151,7 +159,7 @@ export class MapTextures {
 }
 
 /** Puts a texture on a material, or takes it off; a map coming or going compiles the material's program again */
-function setMap(material: MeshStandardMaterial, texture: Texture | null): void {
+function setMap(material: MapTarget, texture: Texture | null): void {
     if (material.map === texture) return;
     if ((material.map === null) !== (texture === null)) material.needsUpdate = true;
     material.map = texture;

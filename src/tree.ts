@@ -41,6 +41,11 @@ export interface Scene3dTree {
  */
 export interface Scene3dSettings {
     readonly background?: JsonValue;
+    /**
+     * A picture drawn behind the scene in place of the `background` colour, filling the canvas and cut to its shape: a
+     * file reference `{ id, type }` of a png, jpeg, gif or webp, read with the scene's `readFile` like a `material.map`
+     */
+    readonly backgroundImage?: JsonValue;
     readonly ambient?: JsonValue;
     readonly environment?: JsonValue;
     readonly fog?: JsonValue;
