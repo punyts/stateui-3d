@@ -170,6 +170,16 @@ export class MeshSkin {
     private geometry: BufferGeometry | undefined;
     private rest: Float32Array | undefined;
     private binding: { indices: Uint8Array; weights: Float32Array } | undefined;
+    /** Each bone's skin matrix as last drawn, in the order of `bones`: its posed world times a move from its head at rest */
+    private matrices: Matrix4[] = [];
+
+    /**
+     * The matrix that carries a point of the mesh at rest to where the bone's pose puts it (springs as drawn now), in
+     * the mesh's space; undefined for a bone the skin does not have or before the skin is drawn
+     */
+    boneMatrix(name: string): Matrix4 | undefined {
+        return this.matrices[this.bones.findIndex((bone) => bone.name === name)];
+    }
 
     /**
      * What a GLB export writes of the skin: the bones, the pose drawn now, the geometry's rest positions and each
@@ -252,6 +262,7 @@ export class MeshSkin {
             skins.push(world.clone().multiply(new Matrix4().makeTranslation(-bone.head[0], -bone.head[1], -bone.head[2])));
         }
         this.moving = moving;
+        this.matrices = skins;
         const { indices, weights } = this.binding;
         const posed = new Float32Array(rest.length);
         const point = new Vector3();

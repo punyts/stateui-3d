@@ -1,4 +1,4 @@
-import { AmbientLight, Color, DirectionalLight, Fog, Mesh, OrthographicCamera, PerspectiveCamera, PointLight, Texture } from 'three';
+import { AmbientLight, Color, DirectionalLight, Fog, Mesh, OrthographicCamera, PerspectiveCamera, PointLight, Texture, Vector3 } from 'three';
 import type { MeshStandardMaterial } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { activeCamera } from './cameras.js';
@@ -32,6 +32,28 @@ describe('SceneGraph (Node, no WebGL)', () => {
         expect(scene.objectOf('$.app.children.sun')).toBeInstanceOf(DirectionalLight);
         expect(scene.objectOf('$.app.children.eye')).toBeInstanceOf(PerspectiveCamera);
         expect(scene.objectOf('$.app.children.chair')?.children).toEqual([]);
+    });
+
+    it('should place a group with a bone where its sibling mesh poses the bone, and in its own place without one', () => {
+        // Arrange: a mesh at x 5 with two bones up y; a group on the tip of the upper bone
+        const scene = graph();
+        const skin = { bones: { lower: { head: [0, 0, 0], tail: [0, 1, 0] }, upper: { parent: 'lower', head: [0, 1, 0], tail: [0, 2, 0] } } };
+        const bar = (pose: JsonValue): Scene3dTree => node('mesh', 'bar', { position: [5, 0, 0], geometry: { kind: 'box' }, skin, pose });
+        const tip = (bone?: JsonValue): Scene3dTree => node('group3d', 'tip', { position: [0, 2, 0], ...(bone === undefined ? {} : { bone }) });
+        const at = (): number[] => scene.objectOf('$.app.children.tip')!.getWorldPosition(new Vector3()).toArray().map((n) => Math.round(n * 1000) / 1000 + 0);
+
+        // Act: at rest, then the upper bone turned a quarter about z at its head (0, 1, 0), then without the bone
+        scene.sync([bar({}), tip({ mesh: 'bar', name: 'upper' })]);
+        const rest = at();
+        scene.sync([bar({ upper: [0, 0, 90] }), tip({ mesh: 'bar', name: 'upper' })]);
+        const posed = at();
+        scene.sync([bar({ upper: [0, 0, 90] }), tip()]);
+        const own = at();
+
+        // Assert
+        expect(rest).toEqual([5, 2, 0]);
+        expect(posed).toEqual([4, 1, 0]);
+        expect(own).toEqual([0, 2, 0]);
     });
 
     it('should touch only the object whose position changed, keeping its geometry and material', () => {

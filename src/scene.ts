@@ -208,12 +208,37 @@ export class SceneGraph {
     stepSprings(seconds: number): boolean {
         let any = false;
         for (const skin of this.skins.values()) if (skin.swinging) any = skin.step(seconds) || any;
+        this.follow();
         return any;
     }
 
     /** Puts every spring at rest where its pose puts it (reduced motion) */
     settleSprings(): void {
         for (const skin of this.skins.values()) skin.settle();
+        this.follow();
+    }
+
+    /**
+     * Places each group with a `bone` where its sibling mesh's bone is posed now: the group's own position, rotation
+     * and scale are in the mesh's space at rest, carried by the bone's skin matrix and then the mesh's own transform.
+     * Called after every sync and spring frame, so the group moves with the pose, the keyframes and the springs
+     */
+    private follow(): void {
+        for (const [path, { object, tree }] of this.entries) {
+            // A group that follows a bone is the one object whose matrix is not made from its own position (`apply`)
+            if (object.matrixAutoUpdate) continue;
+            const bone = tree.properties.bone as { mesh: string; name: string };
+            const meshPath = path.slice(0, path.lastIndexOf('.') + 1) + bone.mesh;
+            const skin = this.skins.get(meshPath)?.boneMatrix(bone.name);
+            const mesh = this.entries.get(meshPath)?.object;
+            object.matrix.compose(object.position, object.quaternion, object.scale);
+            if (skin !== undefined) object.matrix.premultiply(skin);
+            if (mesh !== undefined) {
+                mesh.updateMatrix();
+                object.matrix.premultiply(mesh.matrix);
+            }
+            object.matrixWorldNeedsUpdate = true;
+        }
     }
 
     /** The number of nodes that have an object (a test counts them) */
@@ -338,6 +363,7 @@ export class SceneGraph {
             if (tree.kind === 'repeat3d') this.repeats.get(path)?.sync(tree.children);
         }
         this.trees = trees;
+        this.follow();
     }
 
     /**
@@ -438,7 +464,7 @@ export class SceneGraph {
         this.entries.set(tree.path, entry);
         object.userData.tree = tree;
         object.userData.path = tree.path;
-        const names = new Set([...Object.keys(tree.properties), 'position', 'rotation', 'scale', 'visible', 'geometry', 'material', 'color', 'intensity', 'target', 'fov', 'src']);
+        const names = new Set([...Object.keys(tree.properties), 'bone', 'position', 'rotation', 'scale', 'visible', 'geometry', 'material', 'color', 'intensity', 'target', 'fov', 'src']);
         for (const name of names) this.apply(entry, name);
     }
 
@@ -608,6 +634,12 @@ export class SceneGraph {
                 if (isVector3(value)) object.scale.set(...value);
                 else object.scale.set(1, 1, 1);
                 return;
+            case 'bone': {
+                // Placed by `follow` while it names a mesh and a bone; by its own position, rotation and scale again without
+                // (its fields are checked by the catalog's validator)
+                object.matrixAutoUpdate = !(tree.kind === 'group3d' && (value as { name?: string } | null | undefined)?.name);
+                return;
+            }
             case 'visible':
             case 'hidden':
                 // `hidden` is the property every component has: a hidden node is not drawn, as one with `visible: false`

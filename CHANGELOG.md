@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **A group follows a bone.** A `group3d` with `bone` (`{ mesh, name }`, a sibling mesh's key and a bone of its `skin`) is placed where the bone is posed: its own position, rotation and scale are in the mesh's space at rest, carried by the bone's skin matrix (`MeshSkin.boneMatrix`) and the mesh's transform after every sync and spring frame, set as the group's matrix, so its children move with the pose, keyframes and springs. Without `bone` it is in its own place again. It added 215 bytes gzipped to the runtime chunk, and the gate was raised by that (`BONE_FOLLOW_GZIP_BYTES`). Test: `src/scene.test.ts` ("should place a group with a bone where its sibling mesh poses the bone").
 - **Skin weights bend at a joint.** Fix: a child bone passes its weight to its parent for a vertex before its head and over the first `JOINT_BLEND` (30%) of its length, so a lifted leg no longer tears the chest. Test: `src/skinning.test.ts` ("should give a vertex before a child bone to its parent").
 - **repeat3d draws copies of different looks.** Copies of a row that differ in `geometry`, the rest of `material`,
   `castShadow` or `receiveShadow` draw in looks of their own (`MAX_ROW_LOOKS`, 64), one `InstancedMesh` per look and

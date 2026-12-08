@@ -46,8 +46,13 @@ const SCULPT_EXPORT_GZIP_BYTES = 1_964;
  * 2026-12-07; docs/design/stateui-3d-fur-and-speed.md)
  */
 const LOOKS_FUR_GZIP_BYTES = 1_489;
+/**
+ * What a group3d following a bone of its sibling mesh added, measured when it was built: the gate was raised by it
+ * (owner, 2026-12-07; docs/design/stateui-mesh-editor.md)
+ */
+const BONE_FOLLOW_GZIP_BYTES = 215;
 const GZIP_LIMIT =
-    Math.floor(G3_1_GZIP_BYTES * 1.15) + GIZMO_GZIP_BYTES + MESH_PICK_GZIP_BYTES + MESH_MOVE_GZIP_BYTES + MAPS_MOTION_GZIP_BYTES + SKINNING_GZIP_BYTES + SCULPT_EXPORT_GZIP_BYTES + LOOKS_FUR_GZIP_BYTES;
+    Math.floor(G3_1_GZIP_BYTES * 1.15) + GIZMO_GZIP_BYTES + MESH_PICK_GZIP_BYTES + MESH_MOVE_GZIP_BYTES + MAPS_MOTION_GZIP_BYTES + SKINNING_GZIP_BYTES + SCULPT_EXPORT_GZIP_BYTES + LOOKS_FUR_GZIP_BYTES + BONE_FOLLOW_GZIP_BYTES;
 
 describe('buildRuntimeChunk', () => {
     let dir: string;
