@@ -274,7 +274,7 @@ describe('mesh material.map from a picture file in Chromium (G3.7c)', () => {
         for (let x = 0; x < 64; x += 8) context.fillRect(x, 0, 4, 64);
         files.ramp = await (await new Promise<Blob>((resolve) => canvas.toBlob((made) => resolve(made as Blob), 'image/png'))).arrayBuffer();
         const sun = node('light', 'sun', { kind: 'directional', position: [0, 0, 5] });
-        const lit = async (material: Record<string, JsonValue>): Promise<number> => {
+        const lit = async (material: Record<string, JsonValue>): Promise<number[]> => {
             await draw(scene, [eye(), sun, wall({ roughness: 1, metalness: 0, ...material })], BLACK_BG);
             // A row of pixels across the middle of the wall: the edges of the stripes darken some of them
             return Array.from({ length: 41 }, (_, step) => pixelAt(host, 0.3 + step * 0.01, 0.5)[0] as number);

@@ -1,6 +1,20 @@
 # Changelog
 
 ## Unreleased
+- **Keys raise markers.** A key of a `keyframes` animation with `event: "<name>"` makes the node raise `marker`
+  `{ marker, at }` each time the animation passes it, every cycle of a loop. `createAnimations3d` takes an `onEvent`
+  and the scene raises it as a `Scene3dEvent`. Nothing is raised while motion is reduced. Test: `src/animate.test.ts`
+  ("markers and settle").
+- **A moving animation tells where it left the node.** When a `keyframes` or `path` animation is replaced, taken off
+  or ends, the node raises `settle` `{ reason, values: { position, rotation, scale } }` with where it was, so logic
+  can keep a character where Stop caught it. An end no frame reported (frames paused) is told as `ended`, where it
+  ended, when the animation is then replaced. Tests: `src/animate.test.ts` ("should settle where a moving animation had
+  the node", "should settle as ended where it ended when one played once is replaced after its end with no frame
+  between").
+- **Layers play over a clip on some bones.** `layers` on a node holds up to four named animations played over its
+  `animate`: each with `bones` (the pose bones it moves) and `weight`, fading in and out over its `blend`; one with
+  `loop: false` holds its last key until it is taken off. A leap tucks the legs while the run goes on. The runtime
+  chunk gate grows by the 1,241 bytes these three add. Test: `src/animate.test.ts` ("layers").
 - **A blend turns the short way round.** A `blend` eases `rotation` along the shorter turn (170 to -170 degrees is
   20 degrees through 180, not 340 through 0), so a character that starts a run from a walk circle does not spin.
   Test: `src/animate.test.ts` ("should turn a rotation the short way round").

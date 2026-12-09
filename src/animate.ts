@@ -37,6 +37,12 @@ export const MAX_ANIMATION_KEYS = 256;
 /** The longest `blend` in milliseconds; a longer one is cut to it */
 export const MAX_ANIMATION_BLEND = 5000;
 
+/** At most this many `layers` on a node */
+export const MAX_ANIMATION_LAYERS = 4;
+
+/** A marker's name: a letter, then letters, digits, `-` or `_`, at most 40 */
+const MARKER_NAME = /^[A-Za-z][\w-]{0,39}$/;
+
 /** The points a `smooth` path is drawn through between two of its points */
 const SMOOTH_STEPS = 12;
 
@@ -48,6 +54,8 @@ export interface Keyframe3d {
     readonly values: Partial<Record<KeyVector, Vec3>>;
     /** A skinned mesh's bone rotations in degrees at this key */
     readonly pose?: Readonly<Record<string, Vec3>>;
+    /** The marker the node raises each time the animation passes this key */
+    readonly event?: string;
 }
 
 /** The position of a light whose node sets none (the `light` shape's default, as `scene.ts` draws it) */
@@ -88,7 +96,8 @@ function readKeys(value: JsonValue | undefined): Keyframe3d[] | undefined {
         const values: Partial<Record<KeyVector, Vec3>> = {};
         for (const name of KEYFRAME_VECTORS) if (isVector3(key[name])) values[name] = key[name] as unknown as Vec3;
         const pose = isRecord(key.pose) ? Object.fromEntries(Object.entries(key.pose).filter(([, angles]) => isVector3(angles))) : undefined;
-        keys.push({ at: key.at, values, ...(pose !== undefined && { pose: pose as unknown as Record<string, Vec3> }) });
+        const event = typeof key.event === 'string' && MARKER_NAME.test(key.event) ? key.event : undefined;
+        keys.push({ at: key.at, values, ...(pose !== undefined && { pose: pose as unknown as Record<string, Vec3> }), ...(event !== undefined && { event }) });
     }
     return keys.sort((a, b) => a.at - b.at);
 }
@@ -141,6 +150,32 @@ export function readAnimation3d(value: JsonValue | undefined): Animation3d | und
         return path === undefined ? undefined : { ...base, path, face: value.face === true };
     }
     return base;
+}
+
+/** One of a node's `layers`: an animation played over its `animate`, on some bones only, at a weight */
+export interface Layer3d extends Animation3d {
+    /** The bones of `pose` it moves; all it keys when left out */
+    readonly bones?: readonly string[];
+    /** How much of it shows over the animation under it, 0 to 1 (1 by default) */
+    readonly weight: number;
+}
+
+/**
+ * The `layers` of a node: by name, each an animation as `animate` takes with `bones` and `weight`; at most
+ * `MAX_ANIMATION_LAYERS`, the rest and any that does not read left out
+ */
+export function readLayers3d(value: JsonValue | undefined): Map<string, Layer3d> {
+    const layers = new Map<string, Layer3d>();
+    if (!isRecord(value)) return layers;
+    for (const [name, given] of Object.entries(value)) {
+        if (layers.size >= MAX_ANIMATION_LAYERS) break;
+        const animation = readAnimation3d(given);
+        if (animation === undefined || !isRecord(given)) continue;
+        const bones = Array.isArray(given.bones) ? given.bones.filter((bone): bone is string => typeof bone === 'string') : undefined;
+        const weight = typeof given.weight === 'number' && Number.isFinite(given.weight) ? Math.max(0, Math.min(1, given.weight)) : 1;
+        layers.set(name, { ...animation, ...(bones !== undefined && { bones }), weight });
+    }
+    return layers;
 }
 
 const mix = (a: Vec3, b: Vec3, t: number): number[] => [0, 1, 2].map((k) => a[k]! + (b[k]! - a[k]!) * t);
@@ -270,6 +305,31 @@ export function blendProperties3d(
     return out;
 }
 
+/**
+ * The values of a node under `layer` at progress `p` over `base` (the node's values under its own animation), at
+ * weight `w`: each vector the layer sets eased from the base's by `w` (rotation the short way), and each bone it moves
+ * (its `bones`, or those its keys name) the same. Pure
+ */
+export function layerProperties3d(node: Scene3dTree, base: Readonly<Record<string, JsonValue>>, layer: Layer3d, p: number, w: number): Record<string, JsonValue> {
+    const under = { ...node, properties: base };
+    const over = animatedProperties3d(under, layer, p);
+    const { pose, ...vectors } = over;
+    const blended = blendProperties3d(under, base, vectors, w);
+    const out: Record<string, JsonValue> = { ...base, ...blended };
+    if (isRecord(pose)) {
+        const bones = layer.bones ?? [...new Set((layer.keys ?? []).flatMap((key) => Object.keys(key.pose ?? {})))];
+        const rest = isRecord(base.pose) ? base.pose : {};
+        const moved = Object.fromEntries(bones.filter((bone) => isVector3(pose[bone])).map((bone) => [bone, pose[bone]!]));
+        out.pose = { ...rest, ...(blendProperties3d(under, { pose: rest }, { pose: moved }, w).pose as Record<string, JsonValue>) };
+    }
+    return out;
+}
+
+/** A node's event from its animation: a key's `marker`, or where it was when its moving animation was replaced, removed or ended */
+export type Animation3dEvent =
+    | { readonly name: 'marker'; readonly marker: string; readonly at: number }
+    | { readonly name: 'settle'; readonly reason: 'replaced' | 'removed' | 'ended'; readonly values: Readonly<Record<string, JsonValue>> };
+
 /** The animations of a scene's nodes */
 export interface Animations3d {
     /**
@@ -294,6 +354,14 @@ export interface Animations3d {
 
 interface Playing {
     readonly animation: Animation3d;
+    /** The node as the last tree gave it */
+    node: Scene3dTree;
+    /** Milliseconds into the animation (after its delay) at the last frame, to find the keys passed since */
+    mark?: number;
+    /** A layer: its bones and weight */
+    readonly layer?: Layer3d;
+    /** A layer taken off: the time it started fading out over its blend */
+    leaving?: number;
     readonly signature: string;
     /** The scheduler time the animation started at, set in its first frame; undefined until then */
     start: number | undefined;
@@ -306,27 +374,72 @@ interface Playing {
  * frames only while an animation plays: none when no node animates, none while motion is reduced (the scheduler runs
  * no tasks then, and every node shows its resting values), and none after an animation with `loop: false` ended. The
  * copies of a `repeat3d` (its instances, G3.6) are not followed: the repeat's own `animate` moves them all, a copy's
- * own does not play. A camera plays only `keyframes` and `path`. Nothing is written to the store: the values exist only in the
- * tree the scene draws
+ * own does not play. A camera plays only `keyframes` and `path`. A node's `layers` play over its `animate`, each fading
+ * in and out over its `blend`. Nothing is written to the store: the values exist only in the tree the scene draws.
+ * `onEvent` is told, while motion is not reduced, each `marker` a key names as the animation passes it, and each
+ * `settle` of a node whose `keyframes` or `path` is replaced, taken off or ends, with the values it had
  */
-export function createAnimations3d(scheduler: Scheduler): Animations3d {
+export function createAnimations3d(scheduler: Scheduler, onEvent?: (node: Scene3dTree, event: Animation3dEvent) => void): Animations3d {
     const playing = new Map<string, Playing>();
+    const layers = new Map<string, Map<string, Playing>>();
     let cancel: (() => void) | undefined;
     let disposed = false;
+
+    const smooth = (s: number): number => {
+        const t = Math.max(0, Math.min(1, s));
+        return t * t * (3 - 2 * t);
+    };
+
+    const everyEntry = (): Playing[] => [...playing.values(), ...[...layers.values()].flatMap((own) => [...own.values()])];
 
     /** True while an animation has frames left at `now` (its delay or a cycle to play, or it has not started) */
     const running = (entry: Playing, now: number): boolean =>
         entry.start === undefined ||
         entry.animation.loop ||
         now - entry.start - entry.animation.delay < entry.animation.duration ||
-        (entry.from !== undefined && now - entry.start < entry.animation.blend);
+        (entry.from !== undefined && now - entry.start < entry.animation.blend) ||
+        (entry.layer !== undefined && now - entry.start - entry.animation.delay < entry.animation.blend) ||
+        entry.leaving !== undefined;
+
+    const moves = (animation: Animation3d): boolean => animation.name === 'keyframes' || animation.name === 'path';
+
+    /** The position, rotation and scale of a node's values, rounded, for a `settle` */
+    const settled = (values: Readonly<Record<string, JsonValue>>): Record<string, JsonValue> =>
+        Object.fromEntries(
+            ['position', 'rotation', 'scale'].filter((name) => isVector3(values[name])).map((name) => [name, (values[name] as number[]).map((n) => Math.round(n * 1e4) / 1e4 + 0)])
+        );
+
+    /** Tells `onEvent` the markers of the keys an animation passed since its last frame, and that a moving one ended */
+    const pass = (entry: Playing, now: number): void => {
+        if (onEvent === undefined || entry.start === undefined || entry.leaving !== undefined) return;
+        const { duration, delay, loop, keys } = entry.animation;
+        const elapsed = now - entry.start - delay;
+        const before = entry.mark;
+        if (elapsed < 0 || duration <= 0 || (before !== undefined && before >= elapsed)) return;
+        entry.mark = elapsed;
+        if (!loop && before !== undefined && before >= duration) return;
+        const from = before ?? -1;
+        // After a long frame (a hidden tab) only the last few cycles: the latest markers, not a burst of old ones
+        const last = loop ? Math.floor(elapsed / duration) : 0;
+        const first = Math.max(Math.floor(Math.max(0, from) / duration), last - 3);
+        for (let cycle = first; cycle <= last; cycle += 1)
+            for (const key of keys ?? []) {
+                const at = (cycle + key.at) * duration;
+                if (key.event !== undefined && at > from && at <= elapsed) onEvent(entry.node, { name: 'marker', marker: key.event, at: key.at });
+            }
+        if (!loop && entry.layer === undefined && moves(entry.animation) && elapsed >= duration)
+            onEvent(entry.node, { name: 'settle', reason: 'ended', values: settled({ ...entry.node.properties, ...animatedProperties3d(entry.node, entry.animation, 1) }) });
+    };
 
     const task: FrameTask = (now) => {
         let any = false;
-        for (const entry of playing.values()) {
+        for (const entry of everyEntry()) {
             entry.start ??= now;
+            pass(entry, now);
             if (running(entry, now)) any = true;
         }
+        for (const own of layers.values())
+            for (const [name, entry] of own) if (entry.leaving !== undefined && now - entry.leaving >= entry.animation.blend) own.delete(name);
         if (!any) cancel = undefined;
         return any;
     };
@@ -334,7 +447,45 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
     const ensureTask = (): void => {
         if (disposed || cancel !== undefined) return;
         const now = scheduler.now();
-        if ([...playing.values()].some((entry) => running(entry, now))) cancel = scheduler.request(task);
+        if (everyEntry().some((entry) => running(entry, now))) cancel = scheduler.request(task);
+    };
+
+    /** Tells `onEvent` where a node was under a moving animation that is replaced or taken off */
+    const settle = (entry: Playing, reason: 'replaced' | 'removed', node: Scene3dTree): void => {
+        if (onEvent === undefined || scheduler.reduced || entry.start === undefined || !moves(entry.animation)) return;
+        const { duration, delay, loop } = entry.animation;
+        // One that ended already told where it ended
+        if (!loop && scheduler.now() - entry.start - delay >= duration) {
+            // An end no frame reported (frames paused): told as ended, where it ended
+            if (entry.mark === undefined || entry.mark < duration)
+                onEvent(entry.node, { name: 'settle', reason: 'ended', values: settled({ ...entry.node.properties, ...animatedProperties3d(entry.node, entry.animation, 1) }) });
+            return;
+        }
+        onEvent(node, { name: 'settle', reason, values: settled(current(node, entry, scheduler.now(), true)) });
+    };
+
+    /** Follows a node's `layers`: a new or changed one starts, one taken off fades out over its blend */
+    const followLayers = (node: Scene3dTree, seen: Set<string>): void => {
+        const given = readLayers3d(node.properties.layers);
+        const own = layers.get(node.path) ?? new Map<string, Playing>();
+        if (given.size === 0 && own.size === 0) return;
+        seen.add(`${node.path}\u0000layers`);
+        layers.set(node.path, own);
+        for (const [name, layer] of given) {
+            const signature = JSON.stringify(layer);
+            const before = own.get(name);
+            if (before === undefined || before.signature !== signature || before.leaving !== undefined)
+                own.set(name, { animation: layer, signature, start: undefined, layer, node });
+            else before.node = node;
+        }
+        for (const [name, entry] of own) {
+            if (given.has(name) || entry.leaving !== undefined) continue;
+            if (entry.animation.blend <= 0 || scheduler.reduced || entry.start === undefined) own.delete(name);
+            else {
+                entry.leaving = scheduler.now();
+                entry.node = node;
+            }
+        }
     };
 
     const collect = (nodes: readonly Scene3dTree[], seen: Set<string>): void => {
@@ -342,16 +493,18 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
             if (node.properties.hidden === true || node.properties.visible === false) continue;
             const read = ANIMATED_KINDS.has(node.kind) ? readAnimation3d(node.properties.animate) : undefined;
             const animation = node.kind === 'camera' && read !== undefined && !CAMERA_ANIMATIONS.has(read.name) ? undefined : read;
+            const before = playing.get(node.path);
             if (animation !== undefined) {
                 const signature = JSON.stringify(animation);
                 seen.add(node.path);
-                const before = playing.get(node.path);
                 if (before?.signature !== signature) {
+                    if (before !== undefined) settle(before, 'replaced', node);
                     // A blend starts from where the node is: under the animation it had, or at its own values
                     const from = animation.blend <= 0 || scheduler.reduced ? undefined : before === undefined ? { ...node.properties } : current(node, before, scheduler.now(), true);
-                    playing.set(node.path, { animation, signature, start: undefined, from });
-                }
-            }
+                    playing.set(node.path, { animation, signature, start: undefined, from, node });
+                } else before.node = node;
+            } else if (before !== undefined) settle(before, 'removed', node);
+            if (ANIMATED_KINDS.has(node.kind) && node.kind !== 'camera') followLayers(node, seen);
             // A repeat's copies are its instances (G3.6): their own `animate` does not play
             if (node.kind !== 'repeat3d') collect(node.children, seen);
         }
@@ -363,7 +516,8 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
         const { duration, delay, loop } = entry.animation;
         const elapsed = now - entry.start - delay;
         if (elapsed < 0 || duration <= 0) return undefined;
-        if (!loop && elapsed >= duration) return undefined;
+        // A layer played once holds its last key until it is taken off
+        if (!loop && elapsed >= duration) return entry.layer === undefined ? undefined : 1;
         return (elapsed % duration) / duration;
     };
 
@@ -377,15 +531,30 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
             entry.from = undefined;
             return animated;
         }
-        const s = since / entry.animation.blend;
-        return { ...node.properties, ...blendProperties3d(node, entry.from, animated, s * s * (3 - 2 * s)) };
+        return { ...node.properties, ...blendProperties3d(node, entry.from, animated, smooth(since / entry.animation.blend)) };
     }
+
+    /** A node's values with its layers over `base`, each at its weight, faded in from its start and out from its leaving */
+    const layered = (node: Scene3dTree, base: Readonly<Record<string, JsonValue>>, now: number, blending: boolean): Readonly<Record<string, JsonValue>> => {
+        const own = layers.get(node.path);
+        if (own === undefined) return base;
+        let values = base;
+        for (const entry of own.values()) {
+            const p = progress(entry, now);
+            if (p === undefined || entry.layer === undefined) continue;
+            const blend = entry.animation.blend;
+            const fadeIn = !blending || blend <= 0 ? 1 : smooth((now - entry.start! - entry.animation.delay) / blend);
+            const fadeOut = !blending || entry.leaving === undefined || blend <= 0 ? 1 : 1 - smooth((now - entry.leaving) / blend);
+            values = layerProperties3d(node, values, entry.layer, p, entry.layer.weight * fadeIn * fadeOut);
+        }
+        return values;
+    };
 
     const decorateNodes = (nodes: readonly Scene3dTree[], now: number, blending: boolean): readonly Scene3dTree[] => {
         let changed = false;
         const result = nodes.map((node) => {
             const entry = playing.get(node.path);
-            const properties = entry === undefined ? node.properties : current(node, entry, now, blending);
+            const properties = layered(node, entry === undefined ? node.properties : current(node, entry, now, blending), now, blending);
             const children = node.children.length === 0 || node.kind === 'repeat3d' ? node.children : decorateNodes(node.children, now, blending);
             if (properties === node.properties && children === node.children) return node;
             changed = true;
@@ -394,8 +563,9 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
         return changed ? result : nodes;
     };
 
-    const decorate = (tree: readonly Scene3dTree[]): readonly Scene3dTree[] =>
-        disposed || playing.size === 0 || scheduler.reduced ? tree : decorateNodes(tree, scheduler.now(), true);
+    const idle = (): boolean => playing.size === 0 && layers.size === 0;
+
+    const decorate = (tree: readonly Scene3dTree[]): readonly Scene3dTree[] => (disposed || idle() || scheduler.reduced ? tree : decorateNodes(tree, scheduler.now(), true));
 
     return {
         follow(tree) {
@@ -403,13 +573,15 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
             const seen = new Set<string>();
             collect(tree, seen);
             for (const path of [...playing.keys()]) if (!seen.has(path)) playing.delete(path);
+            for (const [path, own] of [...layers]) if (!seen.has(`${path}\u0000layers`) || own.size === 0) layers.delete(path);
             // While motion is reduced every node rests; when it is turned off each animation starts from its beginning
             if (scheduler.reduced)
-                for (const entry of playing.values()) {
+                for (const entry of everyEntry()) {
                     entry.start = undefined;
                     entry.from = undefined;
+                    entry.mark = undefined;
                 }
-            if (playing.size === 0) {
+            if (idle()) {
                 cancel?.();
                 cancel = undefined;
             } else ensureTask();
@@ -417,28 +589,36 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
         },
         decorate,
         sample(tree, elapsed) {
-            if (disposed || playing.size === 0) return tree;
-            const starts = new Map([...playing.values()].map((entry) => [entry, entry.start]));
-            for (const entry of playing.values()) entry.start = 0;
+            if (disposed || idle()) return tree;
+            const entries = everyEntry();
+            const starts = new Map(entries.map((entry) => [entry, entry.start]));
+            for (const entry of entries) entry.start = 0;
+            // A layer fading out is gone in an export
+            const leaving = [...layers.values()].flatMap((own) => [...own].filter(([, entry]) => entry.leaving !== undefined).map(([name, entry]) => ({ own, name, entry })));
+            for (const { own, name } of leaving) own.delete(name);
             const sampled = decorateNodes(tree, elapsed, false);
+            for (const { own, name, entry } of leaving) own.set(name, entry);
             for (const [entry, start] of starts) entry.start = start;
             return sampled;
         },
         get longest() {
             let longest = 0;
-            for (const { animation } of playing.values()) longest = Math.max(longest, animation.delay + animation.duration);
+            for (const { animation } of everyEntry()) longest = Math.max(longest, animation.delay + animation.duration);
             return longest;
         },
         restart() {
             if (disposed) return;
-            for (const entry of playing.values()) entry.start = undefined;
+            for (const entry of everyEntry()) {
+                entry.start = undefined;
+                entry.mark = undefined;
+            }
             ensureTask();
         },
         get playing() {
             if (disposed || scheduler.reduced) return 0;
             const now = scheduler.now();
             let count = 0;
-            for (const entry of playing.values()) if (entry.start !== undefined && progress(entry, now) !== undefined) count += 1;
+            for (const entry of everyEntry()) if (entry.start !== undefined && progress(entry, now) !== undefined) count += 1;
             return count;
         },
         dispose() {
@@ -446,6 +626,7 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
             cancel?.();
             cancel = undefined;
             playing.clear();
+            layers.clear();
         }
     };
 }

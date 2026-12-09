@@ -121,10 +121,17 @@ export interface Scene3dOptions {
  * node in world space: where the ray hit it, or the centre of its bounds for a press through its proxy
  */
 export interface Scene3dEvent {
-    readonly name: 'press' | 'hover' | 'dragEnd';
+    readonly name: 'press' | 'hover' | 'dragEnd' | 'marker' | 'settle';
     readonly shape: string;
     readonly key: string;
+    /** Where it happened in world space: for a `marker` or a `settle`, where the node was */
     readonly point: Vector3Tuple;
+    /** A `marker`: the name its key gave, and where in the cycle (0 to 1) the key is */
+    readonly marker?: string;
+    readonly at?: number;
+    /** A `settle`: why (`replaced`, `removed` or `ended`) and the node's `position`, `rotation` and `scale` in its parent's space then */
+    readonly reason?: string;
+    readonly values?: Readonly<Record<string, JsonValue>>;
 }
 
 /** A node's new `position` (its parent's space), `rotation` (degrees) or `scale` after a drag or a gizmo, by its state path (`onMove`) */
@@ -450,7 +457,16 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
     scheduler.setReduced(reducedMotion || view === null);
     const motion = createMotion3d({ scheduler, read: readToken, colorOf: rgbOf });
     // G3.9b: `animate` on the same scheduler, drawn over the tweens of `transition`
-    const animations = createAnimations3d(scheduler);
+    const animations = createAnimations3d(scheduler, (node, event) => {
+        if (disposed || options.onEvent === undefined) return;
+        const at = graph.objectOf(node.path)?.getWorldPosition(new Vector3()) ?? new Vector3();
+        const point: Vector3Tuple = [clean(at.x), clean(at.y), clean(at.z)];
+        options.onEvent(
+            event.name === 'marker'
+                ? { name: 'marker', shape: node.path, key: node.key, point, marker: event.marker, at: event.at }
+                : { name: 'settle', shape: node.path, key: node.key, point, reason: event.reason, values: event.values }
+        );
+    });
     clips.setReduced(reducedMotion || view === null);
     /** The frame task that moves the clips on while one plays, and the scheduler time of its last frame */
     let clipTask: (() => void) | undefined;

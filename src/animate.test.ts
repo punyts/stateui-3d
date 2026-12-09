@@ -1,7 +1,7 @@
 import { Euler, MathUtils, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BOB_HEIGHT, DEFAULT_ANIMATION_DURATION, MAX_ANIMATION_BLEND, PULSE_GROWTH, animatedProperties3d, blendProperties3d, createAnimations3d, readAnimation3d } from './animate.js';
-import type { Animations3d } from './animate.js';
+import { BOB_HEIGHT, DEFAULT_ANIMATION_DURATION, MAX_ANIMATION_BLEND, PULSE_GROWTH, animatedProperties3d, blendProperties3d, createAnimations3d, readAnimation3d, readLayers3d, MAX_ANIMATION_LAYERS } from './animate.js';
+import type { Animation3dEvent, Animations3d } from './animate.js';
 import { createScheduler } from './scheduler.js';
 import type { Scheduler } from './scheduler.js';
 import type { JsonValue, Node3dKind, Scene3dTree } from './tree.js';
@@ -17,7 +17,7 @@ const node = (kind: Node3dKind, key: string, properties: Record<string, JsonValu
 });
 
 /** Animations on a scheduler with a fake clock: `tick(ms)` moves the clock and runs the frame that was asked for */
-function fakeAnimations(): { animations: Animations3d; scheduler: Scheduler; tick(ms: number): void; requested(): number; waiting(): boolean } {
+function fakeAnimations(onEvent?: (node: Scene3dTree, event: Animation3dEvent) => void): { animations: Animations3d; scheduler: Scheduler; tick(ms: number): void; advance(ms: number): void; requested(): number; waiting(): boolean } {
     let time = 0;
     let pending: (() => void) | undefined;
     let requests = 0;
@@ -34,13 +34,17 @@ function fakeAnimations(): { animations: Animations3d; scheduler: Scheduler; tic
         onFrame: () => undefined
     });
     return {
-        animations: createAnimations3d(scheduler),
+        animations: createAnimations3d(scheduler, onEvent),
         scheduler,
         tick(ms) {
             time += ms;
             const run = pending;
             pending = undefined;
             run?.();
+        },
+        /** Moves the clock without running a frame, as while frames are paused */
+        advance(ms) {
+            time += ms;
         },
         requested: () => requests,
         waiting: () => pending !== undefined
@@ -438,7 +442,7 @@ describe('blend between animations', () => {
 
     it('should turn a rotation the short way round, through 180 and not through 0', () => {
         // Arrange
-        const runner = node('group', 'runner', {});
+        const runner = node('group3d', 'runner', {});
 
         // Act
         const half = blendProperties3d(runner, { rotation: [0, 170, 0] }, { rotation: [0, -170, 0] }, 0.5);
@@ -455,5 +459,149 @@ describe('blend between animations', () => {
         // Assert
         expect(long?.blend).toBe(MAX_ANIMATION_BLEND);
         expect(negative?.blend).toBe(0);
+    });
+});
+
+describe('markers and settle', () => {
+    /** A run along z over 1000 ms with a marker at 0.4 (takeoff) and 0.7 (land) */
+    const run = (loop = false): JsonValue => ({
+        name: 'keyframes',
+        duration: 1000,
+        loop,
+        keys: [{ at: 0, position: [0, 0, 0] }, { at: 0.4, event: 'takeoff' }, { at: 0.7, event: 'land' }, { at: 1, position: [0, 0, 4] }]
+    });
+    const walker = (animate?: JsonValue): Scene3dTree => node('group3d', 'walker', animate === undefined ? {} : { animate });
+
+    it('should raise each marker once as the animation passes its key, every cycle of a loop', () => {
+        // Arrange
+        const events: string[] = [];
+        const { animations, tick } = fakeAnimations((_, event) => event.name === 'marker' && events.push(`${event.marker}@${event.at}`));
+        animations.follow([walker(run(true))]);
+        tick(0);
+
+        // Act: 0.39 s, 0.45 s, a jump past both keys of the second cycle
+        tick(390);
+        const before = [...events];
+        tick(60);
+        tick(1300);
+
+        // Assert
+        expect(before).toEqual([]);
+        expect(events).toEqual(['takeoff@0.4', 'land@0.7', 'takeoff@0.4', 'land@0.7']);
+    });
+
+    it('should settle where a moving animation had the node when it is replaced, and where one played once ended', () => {
+        // Arrange
+        const settles: Animation3dEvent[] = [];
+        const { animations, tick } = fakeAnimations((_, event) => event.name === 'settle' && settles.push(event));
+        animations.follow([walker(run())]);
+        tick(0);
+        tick(250);
+
+        // Act: replaced a quarter of the way; the new one runs to its end; then it is taken off
+        animations.follow([walker({ ...(run() as object), duration: 500 } as JsonValue)]);
+        tick(0);
+        tick(600);
+        animations.follow([walker()]);
+
+        // Assert
+        expect(settles).toEqual([
+            { name: 'settle', reason: 'replaced', values: { position: [0, 0, 1] } },
+            { name: 'settle', reason: 'ended', values: { position: [0, 0, 4] } }
+        ]);
+    });
+
+    it('should settle as ended where it ended when one played once is replaced after its end with no frame between', () => {
+        // Arrange
+        const settles: Animation3dEvent[] = [];
+        const { animations, tick, advance } = fakeAnimations((_, event) => event.name === 'settle' && settles.push(event));
+        animations.follow([walker(run())]);
+        tick(0);
+        tick(100);
+
+        // Act: frames pause past its end, then it is replaced
+        advance(5000);
+        animations.follow([walker({ name: 'bob' })]);
+
+        // Assert
+        expect(settles).toEqual([{ name: 'settle', reason: 'ended', values: { position: [0, 0, 4] } }]);
+    });
+
+    it('should raise nothing while motion is reduced, and keep a bad marker name out', () => {
+        // Arrange
+        const events: Animation3dEvent[] = [];
+        const { animations, scheduler, tick } = fakeAnimations((_, event) => events.push(event));
+        scheduler.setReduced(true);
+
+        // Act
+        animations.follow([walker(run())]);
+        tick(2000);
+        animations.follow([walker()]);
+        const read = readAnimation3d({ name: 'keyframes', keys: [{ at: 0, event: '1 bad' }, { at: 1, event: 'ok' }] });
+
+        // Assert
+        expect(events).toEqual([]);
+        expect(read?.keys?.map((key) => key.event)).toEqual([undefined, 'ok']);
+    });
+});
+
+describe('layers', () => {
+    const legs = (angle: number): JsonValue => ({ name: 'keyframes', duration: 400, loop: true, keys: [{ at: 0, pose: { leg: [angle, 0, 0], tail: [angle, 0, 0] } }, { at: 1, pose: { leg: [angle, 0, 0], tail: [angle, 0, 0] } }] });
+    const tuck = (blend: number, extra: Record<string, JsonValue> = {}): JsonValue => ({
+        name: 'keyframes',
+        duration: 300,
+        loop: false,
+        blend,
+        keys: [{ at: 0, pose: { leg: [90, 0, 0], tail: [90, 0, 0] } }, { at: 1, pose: { leg: [90, 0, 0], tail: [90, 0, 0] } }],
+        ...extra
+    });
+    const dog = (layers?: JsonValue): Scene3dTree => node('mesh', 'dog', { animate: legs(10), ...(layers !== undefined && { layers }) });
+    const pose = (tree: readonly Scene3dTree[]): Record<string, number[]> => propertyOf(tree, 'pose') as Record<string, number[]>;
+
+    it('should play a layer over the animation on its bones only, fade it in, hold its last key and fade it out', () => {
+        // Arrange
+        const { animations, tick } = fakeAnimations();
+        animations.follow([dog()]);
+        tick(0);
+        const leap = { leap: tuck(100, { bones: ['leg'] }) };
+
+        // Act
+        animations.follow([dog(leap)]);
+        tick(0);
+        tick(50);
+        const half = animations.decorate([dog(leap)]);
+        tick(500);
+        const held = animations.decorate([dog(leap)]);
+        animations.follow([dog()]);
+        tick(50);
+        const leaving = animations.decorate([dog()]);
+        tick(60);
+        const gone = animations.decorate([dog()]);
+
+        // Assert: the tail keeps the run's 10; the leg eases 10 -> 90 -> 10
+        expect(pose(half).leg![0]).toBeCloseTo(50);
+        expect(pose(half).tail![0]).toBe(10);
+        expect(pose(held).leg![0]).toBe(90);
+        expect(pose(leaving).leg![0]).toBeCloseTo(50);
+        expect(pose(gone).leg![0]).toBe(10);
+    });
+
+    it('should mix a layer by its weight, and read at most MAX_ANIMATION_LAYERS layers', () => {
+        // Arrange
+        const { animations, tick } = fakeAnimations();
+        const half = { lean: tuck(0, { weight: 0.5 }) };
+        const many = Object.fromEntries(Array.from({ length: MAX_ANIMATION_LAYERS + 2 }, (_, index) => [`l${index}`, tuck(0)]));
+
+        // Act
+        animations.follow([dog(half)]);
+        tick(0);
+        tick(10);
+        const mixed = animations.decorate([dog(half)]);
+
+        // Assert
+        expect(pose(mixed).leg![0]).toBeCloseTo(50);
+        expect(pose(mixed).tail![0]).toBeCloseTo(50);
+        expect(readLayers3d(many as JsonValue).size).toBe(MAX_ANIMATION_LAYERS);
+        expect(readLayers3d({ bad: { name: 'nope' } }).size).toBe(0);
     });
 });
