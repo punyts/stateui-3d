@@ -34,6 +34,9 @@ type KeyVector = (typeof KEYFRAME_VECTORS)[number];
 /** At most this many keys in `keyframes`, and points in a `path` */
 export const MAX_ANIMATION_KEYS = 256;
 
+/** The longest `blend` in milliseconds; a longer one is cut to it */
+export const MAX_ANIMATION_BLEND = 5000;
+
 /** The points a `smooth` path is drawn through between two of its points */
 const SMOOTH_STEPS = 12;
 
@@ -59,6 +62,8 @@ export interface Animation3d {
     readonly loop: boolean;
     /** Milliseconds before the first cycle starts, during which the node rests */
     readonly delay: number;
+    /** Milliseconds over which the node eases from where it was into this animation when it replaces another (0: at once) */
+    readonly blend: number;
     /** `keyframes`: its keys in the order of `at` */
     readonly keys?: readonly Keyframe3d[];
     /** `path`: the points it moves through (with `smooth`, the curve through them), and the length to each */
@@ -124,7 +129,8 @@ export function readAnimation3d(value: JsonValue | undefined): Animation3d | und
         name: name as Animation3dName,
         duration: nonNegative(value.duration, DEFAULT_ANIMATION_DURATION),
         loop: value.loop !== false,
-        delay: nonNegative(value.delay, 0)
+        delay: nonNegative(value.delay, 0),
+        blend: Math.min(MAX_ANIMATION_BLEND, nonNegative(value.blend, 0))
     };
     if (name === 'keyframes') {
         const keys = readKeys(value.keys);
@@ -223,6 +229,45 @@ export function animatedProperties3d(node: Scene3dTree, animation: Animation3d, 
     }
 }
 
+/** The values a blend eases, and what a node has for one it does not set */
+const BLENDED: Readonly<Record<string, readonly number[]>> = { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], target: [0, 0, 0] };
+
+/**
+ * The values of `to` eased from `from` by `t` (0 to 1): each of `position`, `rotation`, `scale` and `target` and each
+ * bone of `pose`, a value one side lacks taken from the node's own (its rest) or the default. Pure
+ */
+export function blendProperties3d(
+    node: Scene3dTree,
+    from: Readonly<Record<string, JsonValue>>,
+    to: Readonly<Record<string, JsonValue>>,
+    t: number
+): Record<string, JsonValue> {
+    const own = (name: string): readonly number[] => (isVector3(node.properties[name]) ? (node.properties[name] as number[]) : BLENDED[name]!);
+    const out: Record<string, JsonValue> = { ...to };
+    for (const name of Object.keys(BLENDED)) {
+        const [hasFrom, hasTo] = [isVector3(from[name]), isVector3(to[name])];
+        if (!hasFrom && !hasTo) continue;
+        if (name === 'target' && !(hasFrom && hasTo)) continue;
+        const a = hasFrom ? (from[name] as number[]) : own(name);
+        const b = hasTo ? (to[name] as number[]) : own(name);
+        out[name] = [0, 1, 2].map((k) => a[k]! + (b[k]! - a[k]!) * t);
+    }
+    if (isRecord(from.pose) || isRecord(to.pose)) {
+        const rest = isRecord(node.properties.pose) ? node.properties.pose : {};
+        const a = isRecord(from.pose) ? from.pose : rest;
+        const b = isRecord(to.pose) ? to.pose : rest;
+        const bone = (pose: Record<string, JsonValue>, name: string): readonly number[] =>
+            isVector3(pose[name]) ? (pose[name] as number[]) : isVector3(rest[name]) ? (rest[name] as number[]) : [0, 0, 0];
+        out.pose = Object.fromEntries(
+            [...new Set([...Object.keys(a), ...Object.keys(b)])].map((name) => {
+                const [x, y] = [bone(a, name), bone(b, name)];
+                return [name, [0, 1, 2].map((k) => x[k]! + (y[k]! - x[k]!) * t)];
+            })
+        );
+    }
+    return out;
+}
+
 /** The animations of a scene's nodes */
 export interface Animations3d {
     /**
@@ -250,6 +295,8 @@ interface Playing {
     readonly signature: string;
     /** The scheduler time the animation started at, set in its first frame; undefined until then */
     start: number | undefined;
+    /** With a `blend`: the node's values when this animation replaced the one before, eased from over the blend */
+    from?: Record<string, JsonValue> | undefined;
 }
 
 /**
@@ -267,7 +314,10 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
 
     /** True while an animation has frames left at `now` (its delay or a cycle to play, or it has not started) */
     const running = (entry: Playing, now: number): boolean =>
-        entry.start === undefined || entry.animation.loop || now - entry.start - entry.animation.delay < entry.animation.duration;
+        entry.start === undefined ||
+        entry.animation.loop ||
+        now - entry.start - entry.animation.delay < entry.animation.duration ||
+        (entry.from !== undefined && now - entry.start < entry.animation.blend);
 
     const task: FrameTask = (now) => {
         let any = false;
@@ -293,7 +343,12 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
             if (animation !== undefined) {
                 const signature = JSON.stringify(animation);
                 seen.add(node.path);
-                if (playing.get(node.path)?.signature !== signature) playing.set(node.path, { animation, signature, start: undefined });
+                const before = playing.get(node.path);
+                if (before?.signature !== signature) {
+                    // A blend starts from where the node is: under the animation it had, or at its own values
+                    const from = animation.blend <= 0 || scheduler.reduced ? undefined : before === undefined ? { ...node.properties } : current(node, before, scheduler.now(), true);
+                    playing.set(node.path, { animation, signature, start: undefined, from });
+                }
             }
             // A repeat's copies are its instances (G3.6): their own `animate` does not play
             if (node.kind !== 'repeat3d') collect(node.children, seen);
@@ -310,13 +365,26 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
         return (elapsed % duration) / duration;
     };
 
-    const decorateNodes = (nodes: readonly Scene3dTree[], now: number): readonly Scene3dTree[] => {
+    /** A node's values at `now` under `entry` (its own before the animation starts or after it ends), eased from `from` while blending */
+    function current(node: Scene3dTree, entry: Playing, now: number, blending: boolean): Readonly<Record<string, JsonValue>> {
+        const p = progress(entry, now);
+        const animated = p === undefined ? node.properties : { ...node.properties, ...animatedProperties3d(node, entry.animation, p) };
+        if (!blending || entry.from === undefined) return animated;
+        const since = entry.start === undefined ? 0 : now - entry.start;
+        if (since >= entry.animation.blend) {
+            entry.from = undefined;
+            return animated;
+        }
+        const s = since / entry.animation.blend;
+        return { ...node.properties, ...blendProperties3d(node, entry.from, animated, s * s * (3 - 2 * s)) };
+    }
+
+    const decorateNodes = (nodes: readonly Scene3dTree[], now: number, blending: boolean): readonly Scene3dTree[] => {
         let changed = false;
         const result = nodes.map((node) => {
             const entry = playing.get(node.path);
-            const p = entry === undefined ? undefined : progress(entry, now);
-            const properties = p === undefined ? node.properties : { ...node.properties, ...animatedProperties3d(node, entry!.animation, p) };
-            const children = node.children.length === 0 || node.kind === 'repeat3d' ? node.children : decorateNodes(node.children, now);
+            const properties = entry === undefined ? node.properties : current(node, entry, now, blending);
+            const children = node.children.length === 0 || node.kind === 'repeat3d' ? node.children : decorateNodes(node.children, now, blending);
             if (properties === node.properties && children === node.children) return node;
             changed = true;
             return { ...node, properties, children };
@@ -325,7 +393,7 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
     };
 
     const decorate = (tree: readonly Scene3dTree[]): readonly Scene3dTree[] =>
-        disposed || playing.size === 0 || scheduler.reduced ? tree : decorateNodes(tree, scheduler.now());
+        disposed || playing.size === 0 || scheduler.reduced ? tree : decorateNodes(tree, scheduler.now(), true);
 
     return {
         follow(tree) {
@@ -334,7 +402,11 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
             collect(tree, seen);
             for (const path of [...playing.keys()]) if (!seen.has(path)) playing.delete(path);
             // While motion is reduced every node rests; when it is turned off each animation starts from its beginning
-            if (scheduler.reduced) for (const entry of playing.values()) entry.start = undefined;
+            if (scheduler.reduced)
+                for (const entry of playing.values()) {
+                    entry.start = undefined;
+                    entry.from = undefined;
+                }
             if (playing.size === 0) {
                 cancel?.();
                 cancel = undefined;
@@ -346,7 +418,7 @@ export function createAnimations3d(scheduler: Scheduler): Animations3d {
             if (disposed || playing.size === 0) return tree;
             const starts = new Map([...playing.values()].map((entry) => [entry, entry.start]));
             for (const entry of playing.values()) entry.start = 0;
-            const sampled = decorateNodes(tree, elapsed);
+            const sampled = decorateNodes(tree, elapsed, false);
             for (const [entry, start] of starts) entry.start = start;
             return sampled;
         },

@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- **A blend between animations.** `animate` takes `blend` (milliseconds, at most `MAX_ANIMATION_BLEND`, 5000):
+  when it replaces another, the node eases from where that animation had it into the new one by smoothstep, each
+  vector and each bone of the pose, so a walk, run and stand change without a snap. A clip that has ended is blended
+  into its rest; reduced motion and an export skip the blend. The runtime chunk's gate rises by its 411 bytes.
+  Tests: `src/animate.test.ts` ("blend between animations").
 - **A look that eases, bends a neck and lets go behind.** A mesh's `look` eases toward the camera in the frames after
   it moves, critically damped (`LOOK_RATE`), where it jumped there and a spring on the bone was needed to soften it.
   `look.chain` (1 to 4) spreads the turn over the bone and the bones above it, the nearer the larger the share. A

@@ -1,6 +1,6 @@
 import { Euler, MathUtils, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BOB_HEIGHT, DEFAULT_ANIMATION_DURATION, PULSE_GROWTH, animatedProperties3d, createAnimations3d, readAnimation3d } from './animate.js';
+import { BOB_HEIGHT, DEFAULT_ANIMATION_DURATION, MAX_ANIMATION_BLEND, PULSE_GROWTH, animatedProperties3d, createAnimations3d, readAnimation3d } from './animate.js';
 import type { Animations3d } from './animate.js';
 import { createScheduler } from './scheduler.js';
 import type { Scheduler } from './scheduler.js';
@@ -57,7 +57,7 @@ describe('readAnimation3d', () => {
         const animation = readAnimation3d({ name: 'bob' });
 
         // Assert
-        expect(animation).toEqual({ name: 'bob', duration: DEFAULT_ANIMATION_DURATION, loop: true, delay: 0 });
+        expect(animation).toEqual({ name: 'bob', duration: DEFAULT_ANIMATION_DURATION, loop: true, delay: 0, blend: 0 });
     });
 
     it('should refuse an unknown name, a 2D-only name and a value that is not an object', () => {
@@ -362,5 +362,87 @@ describe('keyframes over a pose (V7 review)', () => {
 
         // Assert
         expect(properties.pose).toEqual({ arm: [0, 0, 45], leg: [10, 0, 0] });
+    });
+});
+
+describe('blend between animations', () => {
+    /** A clip that holds the leg at `leg` degrees (and the mesh `lift` up) all cycle, with `blend` */
+    const hold = (leg: number, blend: number, lift?: number, loop = true, duration = 400): JsonValue => {
+        const key = (at: number): JsonValue => ({ at, pose: { leg: [leg, 0, 0] }, ...(lift !== undefined && { position: [0, lift, 0] }) });
+        return { name: 'keyframes', duration, loop, blend, keys: [key(0), key(1)] };
+    };
+    const dog = (animate: JsonValue): Scene3dTree => node('mesh', 'dog', { animate });
+    const legOf = (tree: readonly Scene3dTree[]): number => ((propertyOf(tree, 'pose') as Record<string, number[]>).leg ?? [])[0]!;
+
+    it('should ease from where the animation it replaces had the node into the new one over blend, then play it alone', () => {
+        // Arrange: a walk that holds the leg at 40 and lifts the mesh 0.1
+        const { animations, tick } = fakeAnimations();
+        animations.follow([dog(hold(40, 0, 0.1))]);
+        tick(0);
+        tick(100);
+
+        // Act: a stand with the leg at 0 and no lift replaces it, blending over 200 ms
+        animations.follow([dog(hold(0, 200))]);
+        tick(0);
+        const start = animations.decorate([dog(hold(0, 200))]);
+        tick(100);
+        const half = animations.decorate([dog(hold(0, 200))]);
+        tick(100);
+        const done = animations.decorate([dog(hold(0, 200))]);
+
+        // Assert: smoothstep halfway is a half; the lift eases to the node's own (none)
+        expect(legOf(start)).toBe(40);
+        expect(propertyOf(start, 'position')).toEqual([0, 0.1, 0]);
+        expect(legOf(half)).toBeCloseTo(20);
+        expect((propertyOf(half, 'position') as number[])[1]).toBeCloseTo(0.05);
+        expect(legOf(done)).toBe(0);
+        expect(propertyOf(done, 'position')).toBeUndefined();
+    });
+
+    it('should blend from the node own values when nothing played before, and not in an export', () => {
+        // Arrange
+        const { animations, tick } = fakeAnimations();
+
+        // Act
+        animations.follow([dog(hold(40, 100))]);
+        tick(0);
+        tick(50);
+        const blended = animations.decorate([dog(hold(40, 100))]);
+        const sampled = animations.sample([dog(hold(40, 100))], 50);
+
+        // Assert
+        expect(legOf(blended)).toBeCloseTo(20);
+        expect(legOf(sampled)).toBe(40);
+    });
+
+    it('should keep asking for frames through a blend into an animation that already ended', () => {
+        // Arrange: a 50 ms clip played once, blended into over 200 ms
+        const { animations, tick, waiting } = fakeAnimations();
+        animations.follow([dog(hold(40, 0))]);
+        tick(0);
+
+        // Act
+        animations.follow([dog(hold(0, 200, undefined, false, 50))]);
+        tick(0);
+        tick(100);
+        const during = waiting();
+        const half = animations.decorate([dog(hold(0, 200, undefined, false, 50))]);
+        tick(150);
+        tick(10);
+
+        // Assert: the ended clip rests at the node's own pose, which the blend reaches
+        expect(during).toBe(true);
+        expect(legOf(half)).toBeCloseTo(20);
+        expect(waiting()).toBe(false);
+    });
+
+    it('should cut a blend longer than MAX_ANIMATION_BLEND and read a negative one as none', () => {
+        // Act
+        const long = readAnimation3d({ name: 'spin', blend: MAX_ANIMATION_BLEND * 2 });
+        const negative = readAnimation3d({ name: 'spin', blend: -5 });
+
+        // Assert
+        expect(long?.blend).toBe(MAX_ANIMATION_BLEND);
+        expect(negative?.blend).toBe(0);
     });
 });
