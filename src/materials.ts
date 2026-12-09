@@ -24,12 +24,29 @@ const isObject = (value: JsonValue | undefined): value is { [key: string]: JsonV
 const unit = (value: JsonValue | undefined, fallback: number): number =>
     typeof value === 'number' && Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
 
+/** A token reference as a theme writes it, `{material.wood.roughness}` */
+const TOKEN_REFERENCE = /^\{([a-z0-9]+(?:\.[a-z0-9]+)+)\}$/;
+
+/** Reads a theme token's value by its custom property name (`--ui-material-wood-roughness`) */
+export type ReadMaterialToken = (name: string) => string | undefined;
+
+/** A number field's value: a number as written, or a token reference read through `read` as a number; undefined otherwise */
+function numberOf(value: JsonValue | undefined, read: ReadMaterialToken | undefined): JsonValue | undefined {
+    if (typeof value !== 'string' || read === undefined) return value;
+    const match = TOKEN_REFERENCE.exec(value);
+    const raw = match === null ? undefined : read(`--ui-${match[1]!.replaceAll('.', '-')}`);
+    const number = raw === undefined || raw.trim() === '' ? Number.NaN : Number(raw);
+    return Number.isFinite(number) ? number : undefined;
+}
+
 /**
  * The parameters of a `mesh`'s `material` value: `color` resolved by `resolve` (white when unset or unresolved),
  * `metalness`, `roughness` and `opacity` kept in 0..1 (defaults 0, 1 and 1), `emissive` resolved (none when unset).
+ * `metalness` and `roughness` may be theme tokens (`{material.wood.roughness}`, docs/design/scene-org.md), read by `read`.
+ * `metalness` and `roughness` may be theme tokens (`{material.wood.roughness}`, docs/design/scene-org.md), read by `read`.
  * `bumpScale` kept in 0..10 (1). `map` and `bumpMap` (picture files) are read and drawn by `MapTextures` (`textures.ts`, G3.7c). Pure, apart from what `resolve` does
  */
-export function materialParams(value: JsonValue | undefined, resolve: ColorResolver): MaterialParams {
+export function materialParams(value: JsonValue | undefined, resolve: ColorResolver, read?: ReadMaterialToken): MaterialParams {
     const material = isObject(value) ? value : {};
     const colour = (name: string): string | undefined => {
         const raw = material[name];
@@ -37,8 +54,8 @@ export function materialParams(value: JsonValue | undefined, resolve: ColorResol
     };
     return {
         color: colour('color') ?? DEFAULT_MESH_COLOR,
-        metalness: unit(material.metalness, DEFAULT_METALNESS),
-        roughness: unit(material.roughness, DEFAULT_ROUGHNESS),
+        metalness: unit(numberOf(material.metalness, read), DEFAULT_METALNESS),
+        roughness: unit(numberOf(material.roughness, read), DEFAULT_ROUGHNESS),
         opacity: unit(material.opacity, 1),
         emissive: colour('emissive'),
         bumpScale: typeof material.bumpScale === 'number' && Number.isFinite(material.bumpScale) ? Math.min(10, Math.max(0, material.bumpScale)) : 1

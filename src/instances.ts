@@ -3,6 +3,7 @@ import type { BufferGeometry, Group } from 'three';
 import { sameValue } from './diff.js';
 import { createGeometry, geometryParams } from './geometries.js';
 import { DEFAULT_MESH_COLOR, applyMaterial, materialParams } from './materials.js';
+import type { ReadMaterialToken } from './materials.js';
 import { asksForMaps, releaseMaterialMaps, setMaterialMaps } from './textures.js';
 import type { MapTextures } from './textures.js';
 import type { ColorResolver, JsonValue, Scene3dTree, Vector3Tuple } from './tree.js';
@@ -298,7 +299,7 @@ export class RepeatInstances {
         private readonly group: Group,
         private readonly resolve: ColorResolver,
         private readonly convert: (css: string) => Color | undefined,
-        private readonly maps?: { readonly textures: MapTextures; readonly path: string; readonly onIssue?: (reason: string) => void },
+        private readonly maps?: { readonly textures: MapTextures; readonly path: string; readonly onIssue?: (reason: string) => void; readonly readToken?: ReadMaterialToken },
         part = ''
     ) {
         this.layout = new InstanceLayout(part);
@@ -346,7 +347,7 @@ export class RepeatInstances {
         const mesh = this.mesh;
         const first = this.layout.treeAt(0);
         if (mesh === undefined || first === undefined || this.material === undefined) return;
-        applyMaterial(this.material, { ...materialParams(first.properties.material, this.resolve), color: DEFAULT_MESH_COLOR }, this.convert);
+        applyMaterial(this.material, { ...materialParams(first.properties.material, this.resolve, this.maps?.readToken), color: DEFAULT_MESH_COLOR }, this.convert);
         for (let index = 0; index < mesh.count; index++) mesh.setColorAt(index, this.colorOf(index));
         if (mesh.instanceColor !== null) uploadAll(mesh.instanceColor);
     }
@@ -400,7 +401,7 @@ export class RepeatInstances {
         }
         if (refresh || this.material === undefined || !sameValue(this.shared.material, material)) {
             this.material ??= new MeshStandardMaterial();
-            applyMaterial(this.material, { ...materialParams(material, this.resolve), color: DEFAULT_MESH_COLOR }, this.convert);
+            applyMaterial(this.material, { ...materialParams(material, this.resolve, this.maps?.readToken), color: DEFAULT_MESH_COLOR }, this.convert);
             const uvless = this.shared.custom === true;
             if (uvless && asksForMaps(material)) this.maps?.onIssue?.('no_uvs');
             if (this.maps !== undefined) setMaterialMaps(this.maps.textures, this.maps.path, 'repeat3d', material, this.material, uvless);
@@ -548,7 +549,7 @@ export class RepeatRows {
         private readonly group: Group,
         private readonly resolve: ColorResolver,
         private readonly convert: (css: string) => Color | undefined,
-        private readonly maps?: { readonly textures: MapTextures; readonly path: string; readonly onIssue?: (reason: string) => void }
+        private readonly maps?: { readonly textures: MapTextures; readonly path: string; readonly onIssue?: (reason: string) => void; readonly readToken?: ReadMaterialToken }
     ) {}
 
     /** The instances of a part (`''` for a mesh row) of the first look */

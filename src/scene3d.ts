@@ -388,6 +388,7 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
     const renderer = createRenderer(host);
     const { canvas, webgl } = renderer;
     const resolve = options.resolveColor ?? literalColors;
+    const readToken: ReadToken = options.readToken ?? ((name) => view?.getComputedStyle(host).getPropertyValue(name).trim() || undefined);
     // G3.9b: the clips of the models, played on the scheduler's frames while one plays
     const clips = new ModelClips({ onIssue: options.onIssue });
     // A model that settles draws again; `drawn()` waits until no model is loading
@@ -395,6 +396,7 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
         readFile: options.readFile,
         onIssue: options.onIssue,
         onSettled: () => invalidate(),
+        readToken,
         // G3.9b: a model drawn or freed; a clip it plays asks for frames
         onModel: (path, model) => {
             clips.attach(path, model);
@@ -448,7 +450,6 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
         const { r, g, b } = colour.getRGB({ r: 0, g: 0, b: 0 }, SRGBColorSpace);
         return [r * 255, g * 255, b * 255];
     };
-    const readToken: ReadToken = options.readToken ?? ((name) => view?.getComputedStyle(host).getPropertyValue(name).trim() || undefined);
     const scheduler = createScheduler({
         requestFrame: view === null ? undefined : (callback) => view.requestAnimationFrame(callback),
         cancelFrame: (handle) => view?.cancelAnimationFrame(handle),

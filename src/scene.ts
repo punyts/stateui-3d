@@ -6,6 +6,7 @@ import { followGeometry, furParams, releaseFur, setFur } from './fur.js';
 import type { EnvironmentLight, EnvironmentName } from './environment.js';
 import { createGeometry, geometryParams } from './geometries.js';
 import { applyMaterial, materialParams } from './materials.js';
+import type { ReadMaterialToken } from './materials.js';
 import { ModelError, disposeModel, parseModel } from './models.js';
 import { RepeatRows } from './instances.js';
 import { MapTextures, asksForMaps, releaseMaterialMaps, setMaterialMaps } from './textures.js';
@@ -77,6 +78,8 @@ export interface ModelHooks {
      * to be freed (`undefined`): the scene plays its clips (G3.9b, `clips.ts`)
      */
     readonly onModel?: (path: string, model: Object3D | undefined) => void;
+    /** Reads a theme token by its custom property name: a material's `metalness` or `roughness` may name one */
+    readonly readToken?: ReadMaterialToken;
 }
 
 /** A model read or drawn: the id of its file, the abort of its read and, once parsed, its object */
@@ -513,7 +516,7 @@ export class SceneGraph {
                 // The copies are drawn as one instanced mesh per mesh of the row in this group (G3.6, `instances.ts`), synced after the nodes
                 const group = new Group();
                 const onIssue = (reason: string): void => this.hooks.onIssue?.({ kind: 'geometry', path: tree.path, node: 'repeat3d', reason });
-                this.repeats.set(tree.path, new RepeatRows(group, this.resolve, this.convert, { textures: this.maps, path: tree.path, onIssue }));
+                this.repeats.set(tree.path, new RepeatRows(group, this.resolve, this.convert, { textures: this.maps, path: tree.path, onIssue, readToken: this.hooks.readToken }));
                 return group;
             }
             case 'label3d':
@@ -697,7 +700,7 @@ export class SceneGraph {
             } else if (name === 'skin' || name === 'pose' || name === 'springs' || name === 'look') {
                 this.skin(entry, object);
             } else if (name === 'material') {
-                applyMaterial(object.material as MeshStandardMaterial, materialParams(value, this.resolve), this.convert);
+                applyMaterial(object.material as MeshStandardMaterial, materialParams(value, this.resolve, this.hooks.readToken), this.convert);
                 // G3.7c: the map's file is read once; the same file again (a colour change, a restyle) keeps its texture
                 setMaterialMaps(this.maps, tree.path, tree.kind, value, object.material as MeshStandardMaterial, this.uvless(tree.path, object, value));
                 this.fur(entry, object);

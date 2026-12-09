@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- **A mesh's metalness and roughness take theme tokens.** `{material.wood.roughness}` in a mesh's `material` is
+  read through the scene's token reader, kept within 0 to 1, and falls back to the default when the theme lacks it. The
+  runtime chunk's gate grows by 93 bytes. Test: `src/materials.test.ts`.
 - **Keys raise markers.** A key of a `keyframes` animation with `event: "<name>"` makes the node raise `marker`
   `{ marker, at }` each time the animation passes it, every cycle of a loop. `createAnimations3d` takes an `onEvent`
   and the scene raises it as a `Scene3dEvent`. Nothing is raised while motion is reduced. Test: `src/animate.test.ts`
