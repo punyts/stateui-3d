@@ -233,7 +233,7 @@ export function animatedProperties3d(node: Scene3dTree, animation: Animation3d, 
 const BLENDED: Readonly<Record<string, readonly number[]>> = { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1], target: [0, 0, 0] };
 
 /**
- * The values of `to` eased from `from` by `t` (0 to 1): each of `position`, `rotation`, `scale` and `target` and each
+ * The values of `to` eased from `from` by `t` (0 to 1): each of `position`, `rotation` (the short way round), `scale` and `target` and each
  * bone of `pose`, a value one side lacks taken from the node's own (its rest) or the default. Pure
  */
 export function blendProperties3d(
@@ -250,7 +250,9 @@ export function blendProperties3d(
         if (name === 'target' && !(hasFrom && hasTo)) continue;
         const a = hasFrom ? (from[name] as number[]) : own(name);
         const b = hasTo ? (to[name] as number[]) : own(name);
-        out[name] = [0, 1, 2].map((k) => a[k]! + (b[k]! - a[k]!) * t);
+        // An angle turns the short way: from 170 to -170 is 20 degrees, not 340
+        const delta = (k: number): number => (name === 'rotation' ? ((((b[k]! - a[k]!) % 360) + 540) % 360) - 180 : b[k]! - a[k]!);
+        out[name] = [0, 1, 2].map((k) => a[k]! + delta(k) * t);
     }
     if (isRecord(from.pose) || isRecord(to.pose)) {
         const rest = isRecord(node.properties.pose) ? node.properties.pose : {};

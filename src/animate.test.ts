@@ -1,6 +1,6 @@
 import { Euler, MathUtils, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { BOB_HEIGHT, DEFAULT_ANIMATION_DURATION, MAX_ANIMATION_BLEND, PULSE_GROWTH, animatedProperties3d, createAnimations3d, readAnimation3d } from './animate.js';
+import { BOB_HEIGHT, DEFAULT_ANIMATION_DURATION, MAX_ANIMATION_BLEND, PULSE_GROWTH, animatedProperties3d, blendProperties3d, createAnimations3d, readAnimation3d } from './animate.js';
 import type { Animations3d } from './animate.js';
 import { createScheduler } from './scheduler.js';
 import type { Scheduler } from './scheduler.js';
@@ -434,6 +434,17 @@ describe('blend between animations', () => {
         expect(during).toBe(true);
         expect(legOf(half)).toBeCloseTo(20);
         expect(waiting()).toBe(false);
+    });
+
+    it('should turn a rotation the short way round, through 180 and not through 0', () => {
+        // Arrange
+        const runner = node('group', 'runner', {});
+
+        // Act
+        const half = blendProperties3d(runner, { rotation: [0, 170, 0] }, { rotation: [0, -170, 0] }, 0.5);
+
+        // Assert
+        expect(half.rotation).toEqual([0, 180, 0]);
     });
 
     it('should cut a blend longer than MAX_ANIMATION_BLEND and read a negative one as none', () => {

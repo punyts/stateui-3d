@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- **A blend turns the short way round.** A `blend` eases `rotation` along the shorter turn (170 to -170 degrees is
+  20 degrees through 180, not 340 through 0), so a character that starts a run from a walk circle does not spin.
+  Test: `src/animate.test.ts` ("should turn a rotation the short way round").
 - **A blend between animations.** `animate` takes `blend` (milliseconds, at most `MAX_ANIMATION_BLEND`, 5000):
   when it replaces another, the node eases from where that animation had it into the new one by smoothstep, each
   vector and each bone of the pose, so a walk, run and stand change without a snap. A clip that has ended is blended
