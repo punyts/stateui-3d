@@ -56,7 +56,7 @@ describe('SceneGraph (Node, no WebGL)', () => {
         expect(own).toEqual([0, 2, 0]);
     });
 
-    it('should turn a mesh look bone toward the camera in the mesh space, and the group that follows it', () => {
+    it('should turn a mesh look bone toward the camera in the mesh space over frames, and the group that follows it', () => {
         // Arrange: a mesh at x 5, turned a quarter about y (its front +z faces world +x); a group 1 in front of the neck's tip
         const scene = graph();
         const skin = { bones: { neck: { head: [0, 0, 0], tail: [0, 1, 0] } } };
@@ -69,8 +69,11 @@ describe('SceneGraph (Node, no WebGL)', () => {
         // Act: the camera is 30 degrees to the dog's left of its front: from (5, 0, 0), at x 5 + cos 30, z -sin 30
         const moved = scene.lookAt(new Vector3(5 + Math.cos(Math.PI / 6), 0, -Math.sin(Math.PI / 6)));
         const still = scene.lookAt(new Vector3(5 + Math.cos(Math.PI / 6), 0, -Math.sin(Math.PI / 6)));
+        const eased = scene.springing;
+        scene.settleSprings();
 
-        // Assert: the nose turns 30 degrees toward it about the neck's foot
+        // Assert: the look eases there in frames (springing); settled, the nose turns 30 degrees about the neck's foot
+        expect(eased).toBe(true);
         expect(before).toEqual([6, 1, 0]);
         expect(moved).toBe(true);
         expect(still).toBe(false);

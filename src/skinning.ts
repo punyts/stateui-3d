@@ -9,7 +9,7 @@ import { smoothNormals } from './geometries.js';
  * about their heads. A bone's world transform is its parent's, times a move to its head from the parent's head, times
  * its rotation: the logic engine's `posedBones` and `reach` reckon the same way. The skinning runs on the CPU: the posed
  * vertices are written into the geometry, so bounds, hits and picks see the mesh as it is drawn. Each vertex follows its
- * two bones of most weight (`skinWeights`): the inverse fourth power of the distance to each bone's segment, passed from
+ * `BONES_PER_VERTEX` (four) bones of most weight (`skinWeights`): the inverse fourth power of the distance to each bone's segment, passed from
  * a child bone to its parent about their joint. A bone in `springs` lags
  * behind where its pose puts it and swings there, stepped in the scheduler's frames
  */
@@ -18,7 +18,7 @@ import { smoothNormals } from './geometries.js';
 export const MAX_SKIN_BONES = 32;
 
 /** The bones a vertex follows */
-export const BONES_PER_VERTEX = 2;
+export const BONES_PER_VERTEX = 4;
 
 /** Below this a spring is at rest */
 const SPRING_REST = 1e-4;
@@ -106,17 +106,41 @@ export function readSprings(value: JsonValue | undefined): ReadonlyMap<string, S
 /** How far a look turns a bone by default, left or right and up or down, in degrees */
 export const LOOK_MOST = 60;
 
-/** A mesh's `look`: the bone that turns toward the camera and how far it may turn each way, in degrees */
+/** The most bones a look spreads its turn over: the look's bone and the bones above it */
+export const LOOK_CHAIN_MOST = 4;
+
+/** How far past `most` a target may go before the look gives it up and turns back to the front, in degrees */
+export const LOOK_GIVE_UP = 25;
+
+/** How quickly a look follows its target: the rate of its critically damped ease, a second; about 0.5 s to settle */
+export const LOOK_RATE = 10;
+
+/**
+ * A mesh's `look`: the bone that turns toward the camera, how far it may turn each way in degrees, and how many bones
+ * share the turn (`chain`: the bone and those above it, the nearer the bone the larger its share)
+ */
 export interface Look {
     readonly bone: string;
     readonly most: number;
+    readonly chain: number;
 }
 
-/** The `look` of a mesh; undefined without a bone name. `most` is kept between 0 and 180 */
+/** The `look` of a mesh; undefined without a bone name. `most` is kept between 0 and 180, `chain` between 1 and 4 */
 export function readLook(value: JsonValue | undefined): Look | undefined {
     if (!isRecord(value) || typeof value.bone !== 'string') return undefined;
     const most = typeof value.most === 'number' && Number.isFinite(value.most) ? Math.max(0, Math.min(180, value.most)) : LOOK_MOST;
-    return { bone: value.bone, most };
+    const chain = typeof value.chain === 'number' && Number.isFinite(value.chain) ? Math.max(1, Math.min(LOOK_CHAIN_MOST, Math.round(value.chain))) : 1;
+    return { bone: value.bone, most, chain };
+}
+
+/** Where a look faces now and how fast it turns, in radians: `yaw` about y, `pitch` up or down */
+interface LookState {
+    yaw: number;
+    pitch: number;
+    yawSpeed: number;
+    pitchSpeed: number;
+    /** True while the target is out of reach and the look faces the front, until it comes back within `most` */
+    away: boolean;
 }
 
 /** A look's target is aimed at again only when it moves more than this, in the mesh's units */
@@ -219,6 +243,9 @@ export class MeshSkin {
 
     private look: Look | undefined;
     private target: Vector3 | undefined;
+    private readonly facing: LookState = { yaw: 0, pitch: 0, yawSpeed: 0, pitchSpeed: 0, away: false };
+    /** True while `settle` draws: the look goes straight to its target */
+    private snap = false;
 
     /** True when the mesh has a `look` whose bone the skin has: `aim` turns it */
     get looking(): boolean {
@@ -227,8 +254,8 @@ export class MeshSkin {
     }
 
     /**
-     * Turns the look's bone toward `target`, a point in the mesh's own space (the camera), and draws; false when it has
-     * not moved since the last aim, so nothing is drawn
+     * Sets the look's target, a point in the mesh's own space (the camera), and draws; the look eases toward it in the
+     * frames after (`swinging`). False when it has not moved since the last aim, so nothing is drawn
      */
     aim(target: Vector3): boolean {
         if (!this.looking || (this.target !== undefined && this.target.distanceTo(target) <= LOOK_REST)) return false;
@@ -266,10 +293,12 @@ export class MeshSkin {
         return this.moving;
     }
 
-    /** Puts every spring where its pose puts it, at rest, and draws */
+    /** Puts every spring where its pose puts it, and the look on its target, at rest, and draws */
     settle(): void {
         this.states.clear();
+        this.snap = true;
         this.draw(0);
+        this.snap = false;
         this.moving = false;
     }
 
@@ -290,13 +319,19 @@ export class MeshSkin {
         const worlds: Matrix4[] = [];
         const skins: Matrix4[] = [];
         let moving = false;
+        const shares = this.lookShares();
         for (const bone of bones) {
             const parent = bone.parent < 0 ? undefined : bones[bone.parent]!;
             const local = new Matrix4().makeTranslation(...(parent === undefined ? bone.head : ([0, 1, 2].map((k) => bone.head[k]! - parent.head[k]!) as [number, number, number])));
             const angles = this.pose.get(bone.name);
             if (angles !== undefined) local.multiply(new Matrix4().makeRotationFromEuler(new Euler(angles[0] * DEGREES, angles[1] * DEGREES, angles[2] * DEGREES, 'XYZ')));
             const world = parent === undefined ? local : worlds[bone.parent]!.clone().multiply(local);
-            if (this.target !== undefined && this.look?.bone === bone.name) this.turnToward(world, this.target, this.look.most);
+            const share = shares.get(bone.name);
+            if (share !== undefined && this.target !== undefined && this.look !== undefined) {
+                // The highest bone of the chain aims the look from its head, then each bone turns its share
+                if (share.first) moving = this.follow(world, this.target, this.look.most, seconds) || moving;
+                this.turnBy(world, share.part);
+            }
             const spring = this.springs.get(bone.name);
             if (spring !== undefined) moving = this.swing(bone, world, spring, seconds) || moving;
             worlds.push(world);
@@ -322,18 +357,70 @@ export class MeshSkin {
     }
 
     /**
-     * Turns a posed bone about its head so the mesh's front (+z) would face `target`: a turn about y, then up or down, each
-     * at most `most` degrees, with no roll. The bone's own pose stays under the turn, and its children turn with it
+     * The bones that share the look's turn, by name: the look's bone and up to `chain - 1` bones above it, each with its
+     * part of the turn (the nearer the look's bone the larger, summing to 1) and whether it is the highest
      */
-    private turnToward(world: Matrix4, target: Vector3, most: number): void {
+    private lookShares(): ReadonlyMap<string, { part: number; first: boolean }> {
+        const look = this.look;
+        const shares = new Map<string, { part: number; first: boolean }>();
+        let index = look === undefined ? -1 : this.bones.findIndex((bone) => bone.name === look.bone);
+        if (look === undefined || index < 0) return shares;
+        const chain: number[] = [];
+        while (index >= 0 && chain.length < look.chain) {
+            chain.unshift(index);
+            index = this.bones[index]!.parent;
+        }
+        const total = (chain.length * (chain.length + 1)) / 2;
+        chain.forEach((bone, place) => shares.set(this.bones[bone]!.name, { part: (place + 1) / total, first: place === 0 }));
+        return shares;
+    }
+
+    /**
+     * Eases the look toward `target` as seen from the posed bone's head, `seconds` on (critically damped, so it does not
+     * overshoot): a turn about y, then up or down, each at most `most` degrees. A target more than `LOOK_GIVE_UP` degrees
+     * past `most` (behind the mesh) is given up for the front until it comes back within `most`. True while it turns
+     */
+    private follow(world: Matrix4, target: Vector3, most: number, seconds: number): boolean {
         const head = new Vector3().setFromMatrixPosition(world);
         const to = target.clone().sub(head);
-        if (to.lengthSq() === 0) return;
+        const facing = this.facing;
         const limit = most * DEGREES;
         const clamp = (angle: number): number => Math.max(-limit, Math.min(limit, angle));
-        const yaw = clamp(Math.atan2(to.x, to.z));
-        const pitch = clamp(Math.atan2(-to.y, Math.hypot(to.x, to.z)));
-        const turn = new Matrix4().makeRotationFromEuler(new Euler(pitch, yaw, 0, 'YXZ'));
+        let yaw = to.lengthSq() === 0 ? 0 : Math.atan2(to.x, to.z);
+        let pitch = to.lengthSq() === 0 ? 0 : Math.atan2(-to.y, Math.hypot(to.x, to.z));
+        if (Math.abs(yaw) > limit + LOOK_GIVE_UP * DEGREES) facing.away = true;
+        else if (Math.abs(yaw) <= limit) facing.away = false;
+        [yaw, pitch] = facing.away ? [0, 0] : [clamp(yaw), clamp(pitch)];
+        if (this.snap) {
+            Object.assign(facing, { yaw, pitch, yawSpeed: 0, pitchSpeed: 0 });
+            return false;
+        }
+        const parts = Math.ceil(seconds / SPRING_STEP);
+        for (let part = 0; part < parts; part += 1) {
+            const dt = seconds / parts;
+            facing.yawSpeed += (LOOK_RATE * LOOK_RATE * (yaw - facing.yaw) - 2 * LOOK_RATE * facing.yawSpeed) * dt;
+            facing.pitchSpeed += (LOOK_RATE * LOOK_RATE * (pitch - facing.pitch) - 2 * LOOK_RATE * facing.pitchSpeed) * dt;
+            facing.yaw += facing.yawSpeed * dt;
+            facing.pitch += facing.pitchSpeed * dt;
+        }
+        const left = Math.abs(yaw - facing.yaw) + Math.abs(pitch - facing.pitch);
+        const speed = Math.abs(facing.yawSpeed) + Math.abs(facing.pitchSpeed);
+        if (left < SPRING_REST && speed < SPRING_REST) {
+            Object.assign(facing, { yaw, pitch, yawSpeed: 0, pitchSpeed: 0 });
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Turns a posed bone about its head by `part` of where the look faces now: about y, then up or down, with no roll.
+     * The bone's own pose stays under the turn, and its children turn with it
+     */
+    private turnBy(world: Matrix4, part: number): void {
+        const { yaw, pitch } = this.facing;
+        if (yaw === 0 && pitch === 0) return;
+        const head = new Vector3().setFromMatrixPosition(world);
+        const turn = new Matrix4().makeRotationFromEuler(new Euler(pitch * part, yaw * part, 0, 'YXZ'));
         world.premultiply(new Matrix4().makeTranslation(head.x, head.y, head.z).multiply(turn).multiply(new Matrix4().makeTranslation(-head.x, -head.y, -head.z)));
     }
 

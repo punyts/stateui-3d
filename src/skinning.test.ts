@@ -1,6 +1,6 @@
 import { BufferGeometry, Float32BufferAttribute, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { LOOK_MOST, MeshSkin, readLook, readSkin, skinWeights } from './skinning.js';
+import { BONES_PER_VERTEX, LOOK_CHAIN_MOST, LOOK_GIVE_UP, LOOK_MOST, MeshSkin, readLook, readSkin, skinWeights } from './skinning.js';
 
 /** A thin bar along +y from 0 to 2: a vertex at each height and side */
 function bar(): BufferGeometry {
@@ -44,9 +44,9 @@ describe('skinWeights', () => {
         // Assert: the bottom follows lower, the top upper
         expect(indices[0]).toBe(0);
         expect(weights[0]).toBeGreaterThan(0.99);
-        expect(indices[8]).toBe(1);
-        expect(weights[8]).toBeGreaterThan(0.99);
-        expect((weights[0] ?? 0) + (weights[1] ?? 0)).toBeCloseTo(1);
+        expect(indices[4 * BONES_PER_VERTEX]).toBe(1);
+        expect(weights[4 * BONES_PER_VERTEX]).toBeGreaterThan(0.99);
+        expect([...weights.slice(0, BONES_PER_VERTEX)].reduce((sum, weight) => sum + weight, 0)).toBeCloseTo(1);
     });
 
     it('should give a vertex before a child bone to its parent, and share one just past the joint', () => {
@@ -57,7 +57,7 @@ describe('skinWeights', () => {
 
         // Act
         const { indices, weights } = skinWeights(points, bones);
-        const legWeight = (vertex: number): number => [0, 1].reduce((sum, slot) => sum + (indices[vertex * 2 + slot] === 1 ? weights[vertex * 2 + slot]! : 0), 0);
+        const legWeight = (vertex: number): number => Array.from({ length: BONES_PER_VERTEX }, (_, slot) => vertex * BONES_PER_VERTEX + slot).reduce((sum, at) => sum + (indices[at] === 1 && weights[at]! > 0 ? weights[at]! : 0), 0);
 
         // Assert: the belly follows the body, the joint both, the lower leg the leg
         expect(legWeight(0)).toBe(0);
@@ -169,6 +169,7 @@ describe('MeshSkin look', () => {
 
         // Act: the target is 30 degrees to the left (+x) of the front, level with the origin
         const drawn = skin.aim(new Vector3(Math.sin(Math.PI / 6), 0, Math.cos(Math.PI / 6)));
+        skin.settle();
 
         // Assert: the nose turns 30 degrees about y
         expect(drawn).toBe(true);
@@ -184,9 +185,11 @@ describe('MeshSkin look', () => {
         const skin = new MeshSkin();
         skin.set(geometry, NECK, {}, undefined, { bone: 'neck', most: 45 });
 
-        // Act: the target is straight to the side, then the same again
-        skin.aim(new Vector3(5, 0, 0));
-        const again = skin.aim(new Vector3(5, 0, 0));
+        // Act: the target is 60 degrees to the side, then the same again
+        const target = new Vector3(Math.sin(Math.PI / 3), 0, Math.cos(Math.PI / 3)).multiplyScalar(5);
+        skin.aim(target);
+        skin.settle();
+        const again = skin.aim(target.clone());
 
         // Assert
         const nose = positions(geometry)[2]!;
@@ -207,6 +210,7 @@ describe('MeshSkin look', () => {
 
         // Act: the target is 45 degrees below the front
         const drawn = skins.map((skin) => skin.aim(new Vector3(0, -1, 1)));
+        for (const skin of skins) skin.settle();
 
         // Assert: the nose dips 45 degrees about the neck's foot, from (0, 1, 1) to (0, 0, 1.414); the others stay at rest
         expect(drawn).toEqual([true, false, false]);
@@ -216,10 +220,81 @@ describe('MeshSkin look', () => {
         expect(positions(stray)[2]).toEqual([0, 1, 1]);
     });
 
-    it('should read a look with a bone, keeping most between 0 and 180', () => {
+    it('should ease toward the target over frames without overshooting, swinging until it is there', () => {
+        // Arrange
+        const geometry = head();
+        const skin = new MeshSkin();
+        skin.set(geometry, NECK, {}, undefined, { bone: 'neck' });
+
+        // Act: the target is 30 degrees to the left; frames of 1/60 s for two seconds
+        skin.aim(new Vector3(Math.sin(Math.PI / 6), 0, Math.cos(Math.PI / 6)));
+        const first = positions(geometry)[2]![0]!;
+        const xs: number[] = [];
+        for (let frame = 0; frame < 120 && skin.swinging; frame += 1) {
+            skin.step(1 / 60);
+            xs.push(positions(geometry)[2]![0]!);
+        }
+
+        // Assert: it starts at the front, turns a little in the first frame, never past 30 degrees, and comes to rest there
+        expect(first).toBeCloseTo(0, 5);
+        expect(xs[0]!).toBeGreaterThan(0);
+        expect(xs[0]!).toBeLessThan(0.1);
+        expect(Math.max(...xs)).toBeLessThanOrEqual(0.5 + 1e-6);
+        expect(xs.at(-1)!).toBeCloseTo(0.5, 3);
+        expect(skin.swinging).toBe(false);
+    });
+
+    it('should turn back to the front for a target behind, past most by more than LOOK_GIVE_UP, until it is within most again', () => {
+        // Arrange
+        const geometry = head();
+        const skin = new MeshSkin();
+        skin.set(geometry, NECK, {}, undefined, { bone: 'neck', most: 60 });
+        const at = (degrees: number): Vector3 => new Vector3(Math.sin((degrees * Math.PI) / 180), 0, Math.cos((degrees * Math.PI) / 180));
+        const nose = (): number => positions(geometry)[2]![0]!;
+
+        // Act: 70 degrees (held at 60), 100 (given up), 75 (still given up), 50 (looked at again)
+        const seen = [70, 100, 75, 50].map((degrees) => {
+            skin.aim(at(degrees));
+            skin.settle();
+            return nose();
+        });
+
+        // Assert
+        expect(seen[0]).toBeCloseTo(Math.sin(Math.PI / 3), 3);
+        expect(seen[1]).toBeCloseTo(0, 5);
+        expect(seen[2]).toBeCloseTo(0, 5);
+        expect(seen[3]).toBeCloseTo(Math.sin((50 * Math.PI) / 180), 3);
+        expect(LOOK_GIVE_UP).toBe(25);
+    });
+
+    it('should spread the turn over a chain, the look bone turning most, and face the target at the end of it', () => {
+        // Arrange: a neck from the origin to (0, 1, 0) and a head on it to (0, 1, 1); a nose at the head's tail
+        const geometry = new BufferGeometry();
+        geometry.setAttribute('position', new Float32BufferAttribute([0, 0.5, 0, 0, 1, 0.5, 0, 1, 1], 3));
+        const skin = new MeshSkin();
+        const bones = { bones: { neck: { head: [0, 0, 0], tail: [0, 1, 0] }, head: { parent: 'neck', head: [0, 1, 0], tail: [0, 1, 1] } } };
+        skin.set(geometry, bones, {}, undefined, { bone: 'head', most: 90, chain: 2 });
+
+        // Act: the target is far to the side at 60 degrees
+        skin.aim(new Vector3(Math.sin(Math.PI / 3), 0, Math.cos(Math.PI / 3)).multiplyScalar(100));
+        skin.settle();
+
+        // Assert: the neck turns a third (20 degrees) and the head the rest, so the head bone faces 60 degrees
+        const neck = skin.boneMatrix('neck')!;
+        const headMatrix = skin.boneMatrix('head')!;
+        const facing = (matrix: typeof neck): number => {
+            const forward = new Vector3(0, 0, 1).transformDirection(matrix);
+            return (Math.atan2(forward.x, forward.z) * 180) / Math.PI;
+        };
+        expect(facing(neck)).toBeCloseTo(20, 1);
+        expect(facing(headMatrix)).toBeCloseTo(60, 1);
+        expect(readLook({ bone: 'head', chain: 9 })?.chain).toBe(LOOK_CHAIN_MOST);
+    });
+
+    it('should read a look with a bone, keeping most between 0 and 180 and chain 1 by default', () => {
         // Act & Assert
-        expect(readLook({ bone: 'neck' })).toEqual({ bone: 'neck', most: LOOK_MOST });
-        expect(readLook({ bone: 'neck', most: 400 })).toEqual({ bone: 'neck', most: 180 });
+        expect(readLook({ bone: 'neck' })).toEqual({ bone: 'neck', most: LOOK_MOST, chain: 1 });
+        expect(readLook({ bone: 'neck', most: 400, chain: 0 })).toEqual({ bone: 'neck', most: 180, chain: 1 });
         expect(readLook({ most: 30 })).toBeUndefined();
         expect(readLook(null)).toBeUndefined();
     });

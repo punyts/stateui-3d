@@ -39,7 +39,7 @@ describe('furParams (docs/design/stateui-3d-fur-and-speed.md)', () => {
 describe('furScales', () => {
     it('should weigh each vertex by its bones scales, 1 for a bone not named, and all 1 without bones or a matching skin', () => {
         // Arrange
-        const skin = { bones: [{ name: 'neck', parent: -1, head: [0, 0, 0], tail: [0, 1, 0] }, { name: 'ear', parent: 0, head: [0, 1, 0], tail: [0, 2, 0] }] as const, indices: new Uint8Array([0, 1, 1, 0]), weights: new Float32Array([0.5, 0.5, 1, 0]) };
+        const skin = { bones: [{ name: 'neck', parent: -1, head: [0, 0, 0], tail: [0, 1, 0] }, { name: 'ear', parent: 0, head: [0, 1, 0], tail: [0, 2, 0] }] as const, indices: new Uint8Array([0, 1, 0, 0, 1, 0, 0, 0]), weights: new Float32Array([0.5, 0.5, 0, 0, 1, 0, 0, 0]) };
         const bones = new Map([['neck', 0.2]]);
 
         // Act

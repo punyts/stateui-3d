@@ -58,8 +58,10 @@ const BONE_FOLLOW_GZIP_BYTES = 215;
 const LOOK_GZIP_BYTES = 366;
 /** Fur by bone, droop and tapered strands (docs/design/stateui-3d-fur-and-speed.md), measured: 438 bytes */
 const FUR_STRANDS_GZIP_BYTES = 438;
+/** An eased look spread over a chain of bones, let go behind (2026-12-08): the measured gzipped bytes */
+const LOOK_EASE_GZIP_BYTES = 435;
 const GZIP_LIMIT =
-    Math.floor(G3_1_GZIP_BYTES * 1.15) + GIZMO_GZIP_BYTES + MESH_PICK_GZIP_BYTES + MESH_MOVE_GZIP_BYTES + MAPS_MOTION_GZIP_BYTES + SKINNING_GZIP_BYTES + SCULPT_EXPORT_GZIP_BYTES + LOOKS_FUR_GZIP_BYTES + BONE_FOLLOW_GZIP_BYTES + LOOK_GZIP_BYTES + FUR_STRANDS_GZIP_BYTES;
+    Math.floor(G3_1_GZIP_BYTES * 1.15) + GIZMO_GZIP_BYTES + MESH_PICK_GZIP_BYTES + MESH_MOVE_GZIP_BYTES + MAPS_MOTION_GZIP_BYTES + SKINNING_GZIP_BYTES + SCULPT_EXPORT_GZIP_BYTES + LOOKS_FUR_GZIP_BYTES + BONE_FOLLOW_GZIP_BYTES + LOOK_GZIP_BYTES + FUR_STRANDS_GZIP_BYTES + LOOK_EASE_GZIP_BYTES;
 
 describe('buildRuntimeChunk', () => {
     let dir: string;

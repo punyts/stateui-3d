@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- **A look that eases, bends a neck and lets go behind.** A mesh's `look` eases toward the camera in the frames after
+  it moves, critically damped (`LOOK_RATE`), where it jumped there and a spring on the bone was needed to soften it.
+  `look.chain` (1 to 4) spreads the turn over the bone and the bones above it, the nearer the larger the share. A
+  camera more than `LOOK_GIVE_UP` (25) degrees past `most` is let go for the front until it comes back within
+  `most`, where the look held the edge and flipped to the other side as the body turned. `settle` puts the look on
+  its target. The runtime chunk gate rose by the measured 435 bytes gzipped (`LOOK_EASE_GZIP_BYTES`). Tests:
+  `src/skinning.test.ts` ("should ease toward the target over frames without overshooting", "should turn back to the
+  front for a target behind", "should spread the turn over a chain"), `src/scene.test.ts` ("should turn a mesh look
+  bone toward the camera in the mesh space over frames").
 - **Fur that looks like hair: tapered strands, droop and a length by bone.** Each cell of the strand grid holds one
   round strand, moved off the grid by a hash, that tapers to a point at its own height; it goes from root to tip colour
   along its length and is a little lighter or darker than its neighbours, where a strand was a square texel shaded by
