@@ -5,7 +5,7 @@ import fixture from './fixtures/scheduler.fixture.json';
 
 /**
  * The shared fixture of the motion scheduler (G3.9 of the graphics epic 3). The scheduler is in
- * `@punyts/stateui-components` (`src/shared/drawing/scheduler.ts`) and, as a copy, in `@punyts/stateui-3d`
+ * `@punyts/stateui-components` (`stateui-2d/src/drawing/scheduler.ts`) and, as a copy, in `@punyts/stateui-3d`
  * (`src/scheduler.ts`). The same `test/fixtures/scheduler.fixture.json` is committed in both repositories and this test
  * is the same on both sides (only the import of the scheduler differs), so a change to one copy that changes a value fails until the other copy
  * and the fixture change with it

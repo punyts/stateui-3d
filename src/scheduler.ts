@@ -4,7 +4,7 @@
  * moves. It has no DOM of its own: the frame and the clock come from its host, so tests drive it with a fake clock.
  * The parsers here read the theme's motion tokens: durations in `ms` and `s` and easings as `cubic-bezier(...)`.
  *
- * A copy of `src/shared/drawing/scheduler.ts` of `@punyts/stateui-components` (G3.9 of the graphics epic 3): this
+ * A copy of `src/drawing/scheduler.ts` of `@punyts/stateui-2d` (G3.9 of the graphics epic 3): this
  * package depends on no StateUI package, so it cannot import it. Change both together: `scheduler.test.ts` is the same
  * in both, and the same fixture file, `test/fixtures/scheduler.fixture.json` in both repositories, is asserted by
  * `test/scheduler.fixture.test.ts` on each side, so the two give the same values.

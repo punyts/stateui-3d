@@ -1,5 +1,5 @@
 {
-    "about": "The shared fixture of the motion scheduler (G3.9 of the graphics epic 3). The same file is committed in @punyts/stateui-components and @punyts/stateui-3d (test/fixtures/scheduler.fixture.json in both); each asserts these outputs from its own scheduler.ts in test/scheduler.fixture.test.ts. Durations are CSS durations in ms; tween times are milliseconds after the tween started, and a value is the tween value then, or the end value once the tween has ended (a retarget at a time tweens from there to its value). Numbers are rounded to 9 decimals.",
+    "about": "The shared fixture of the motion scheduler (G3.9 of the graphics epic 3). The same file is committed in @punyts/stateui-2d and @punyts/stateui-3d (test/fixtures/scheduler.fixture.json in both); each asserts these outputs from its own scheduler.ts in test/scheduler.fixture.test.ts. Durations are CSS durations in ms; tween times are milliseconds after the tween started, and a value is the tween value then, or the end value once the tween has ended (a retarget at a time tweens from there to its value). Numbers are rounded to 9 decimals.",
     "durations": [
         { "text": "200ms", "ms": 200 },
         { "text": "0.2s", "ms": 200 },
