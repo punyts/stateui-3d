@@ -33,7 +33,7 @@
     },
     "keywords": [],
     "author": "",
-    "license": "MIT",
+    "license": "Apache-2.0",
     "dependencies": {
         "three": "0.187.0"
     },

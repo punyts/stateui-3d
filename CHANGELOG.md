@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **Licensed under Apache-2.0 instead of MIT.** Apache-2.0 is as permissive as MIT and adds a patent grant. Releases
+  before this one remain under MIT.
 - **A mesh's metalness and roughness take theme tokens.** `{material.wood.roughness}` in a mesh's `material` is
   read through the scene's token reader, kept within 0 to 1, and falls back to the default when the theme lacks it. The
   runtime chunk's gate grows by 93 bytes. Test: `src/materials.test.ts`.
