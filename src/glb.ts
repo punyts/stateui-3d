@@ -17,7 +17,7 @@ const CHUNK_HEADER_BYTES = 8;
  *   `KHR_meshopt_compression`, `KHR_texture_basisu` or an `image/ktx2` image), which needs a worker or WebAssembly that
  *   the frame's policy refuses;
  * - `external_uri`: a buffer or an image names a file outside the GLB (a `uri` that is not a `data:` URI), which the frame
- *   cannot fetch
+ *   cannot fetch; an image whose `uri` is one of the images given beside the GLB (a model asset's textures) is not refused
  */
 export type ModelRefusalCode = 'not_glb' | 'draco' | 'meshopt' | 'ktx2' | 'external_uri';
 
@@ -70,9 +70,10 @@ const refuse = (code: ModelRefusalCode, detail: string): GlbInspection => ({ ok:
 /**
  * Reads a GLB's header and JSON chunk and tells whether the frame can load it: a GLB of version 2 whose header length
  * is its size (as the file store checks on upload), with no compression and no buffer or image outside the file
- * (`ModelRefusalCode`). It reads no mesh and decodes no image
+ * (`ModelRefusalCode`), except an image whose `uri` is in `given` (the images read beside it, by their `uri`). It reads no
+ * mesh and decodes no image
  */
-export function inspectGlb(data: ArrayBuffer): GlbInspection {
+export function inspectGlb(data: ArrayBuffer, given: readonly string[] = []): GlbInspection {
     if (data.byteLength < HEADER_BYTES + CHUNK_HEADER_BYTES) return refuse('not_glb', `${data.byteLength} bytes are too few for a GLB`);
     const view = new DataView(data);
     if (view.getUint32(0, true) !== GLB_MAGIC) return refuse('not_glb', 'the file does not start with glTF');
@@ -98,7 +99,7 @@ export function inspectGlb(data: ArrayBuffer): GlbInspection {
     for (const [index, image] of listOf(json.images).entries()) {
         if (!isObject(image)) continue;
         if (image.mimeType === 'image/ktx2') return refuse('ktx2', `images[${index}] is a KTX2 image`);
-        if (typeof image.uri === 'string' && !isDataUri(image.uri)) return refuse('external_uri', `images[${index}].uri names a file outside the GLB`);
+        if (typeof image.uri === 'string' && !isDataUri(image.uri) && !given.includes(image.uri)) return refuse('external_uri', `images[${index}].uri names a file outside the GLB`);
     }
     for (const [index, buffer] of listOf(json.buffers).entries()) {
         if (isObject(buffer) && typeof buffer.uri === 'string' && !isDataUri(buffer.uri)) return refuse('external_uri', `buffers[${index}].uri names a file outside the GLB`);

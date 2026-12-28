@@ -35,6 +35,7 @@ export { GIZMO_PIXELS, GIZMO_PROPERTY, Gizmos, MIN_GIZMO_SCALE, ROTATE_SNAP, SCA
 export type { GizmoAxis, GizmoHandle, GizmoMode, GizmoPlace, GizmoProperty } from './gizmo.js';
 export type { GlbInspection, GltfJson, ModelRefusal, ModelRefusalCode } from './glb.js';
 export { BITMAP_IMAGES_PLUGIN, BITMAP_OPTIONS, ModelError, bitmapImages, disposeModel, parseModel } from './models.js';
+export type { ModelImage, ModelImages } from './models.js';
 export { MAP_BITMAP_OPTIONS, MapTextures, TEXTURE_FILE_TYPES, mapSource } from './textures.js';
 export type { MapSource } from './textures.js';
 export { INSTANCE_CAP, InstanceLayout, MAX_ROW_PARTS, MAX_UPDATE_RANGES, MIN_INSTANCE_CAPACITY, RepeatInstances, RepeatRows, SHARED_ROW_PROPERTIES, instanceCapacity, instanceMatrix, instanceValues, partOf, rowParts } from './instances.js';

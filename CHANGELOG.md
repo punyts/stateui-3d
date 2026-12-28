@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **A model reads its images from beside its GLB.** `parseModel(data, images?)` takes `{ [image uri]: { bytes, type } }`; `inspectGlb(data, given)` no longer refuses an external image whose uri is given, and the model node's `textures` (chunk files by image uri) are read and decoded with it. A texture that fails to read leaves that image blank. The chunk gate rises by the 190 bytes it measured. Tests: `src/glb.test.ts` "should accept an image outside the file whose uri names an image given beside it", `runtime-chunk/build.test.ts`.
 - **Licensed under Apache-2.0 instead of MIT.** Apache-2.0 is as permissive as MIT and adds a patent grant. Releases
   before this one remain under MIT.
 - **A mesh's metalness and roughness take theme tokens.** `{material.wood.roughness}` in a mesh's `material` is

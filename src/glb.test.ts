@@ -103,6 +103,19 @@ describe('inspectGlb', () => {
         expect(inspectGlb(dataBuffer).ok).toBe(true);
         expect(inspectGlb(dataImage).ok).toBe(true);
     });
+
+    it('should accept an image outside the file whose uri names an image given beside it', () => {
+        // Arrange
+        const named = variant((json) => ((json.images as GltfJson[])[0] = { uri: 'Atlas_01.png' }));
+
+        // Act
+        const given = inspectGlb(named, ['Atlas_01.png']);
+        const other = inspectGlb(named, ['Atlas_02.png']);
+
+        // Assert
+        expect(given.ok).toBe(true);
+        expect(other).toEqual({ ok: false, refusal: { code: 'external_uri', detail: 'images[0].uri names a file outside the GLB' } });
+    });
 });
 
 describe('decodeDataUri', () => {

@@ -45,6 +45,15 @@ export class ModelError extends Error {
     }
 }
 
+/** An image a GLB names by `uri` and that is read beside it (a model asset's texture): its bytes and media type */
+export interface ModelImage {
+    readonly bytes: ArrayBuffer;
+    readonly type: string;
+}
+
+/** The images read beside a GLB, by the `uri` its `images` name them with */
+export type ModelImages = Readonly<Record<string, ModelImage>>;
+
 type JsonRecord = Record<string, unknown>;
 const isObject = (value: unknown): value is JsonRecord => typeof value === 'object' && value !== null && !Array.isArray(value);
 const entryOf = (list: unknown, index: unknown): JsonRecord | undefined => (Array.isArray(list) && typeof index === 'number' && isObject(list[index]) ? list[index] : undefined);
@@ -58,10 +67,12 @@ const entryOf = (list: unknown, index: unknown): JsonRecord | undefined => (Arra
  * `data:` buffer is decoded in place of the loader's fetch. An image that does not decode leaves its texture out (the
  * loader does the same), so the model draws without it.
  *
+ * An image whose `uri` names one of `images` (a model asset's texture, read beside the GLB) is decoded from those bytes.
+ *
  * Textures that name their image through `EXT_texture_webp` or `EXT_texture_avif` are taken by the loader's own
  * plug-ins first and draw without their image
  */
-export function bitmapImages(parser: GLTFParser): GLTFLoaderPlugin {
+export function bitmapImages(parser: GLTFParser, images: ModelImages = {}): GLTFLoaderPlugin {
     const json = parser.json as JsonRecord;
     /** One decode per image, shared by the textures that use it with other samplers */
     const bitmaps = new Map<number, Promise<ImageBitmap>>();
@@ -70,6 +81,8 @@ export function bitmapImages(parser: GLTFParser): GLTFLoaderPlugin {
         if (typeof image.bufferView === 'number') {
             return (parser.getDependency('bufferView', image.bufferView) as Promise<ArrayBuffer>).then((bytes) => ({ bytes, type: typeof image.mimeType === 'string' ? image.mimeType : '' }));
         }
+        const given = typeof image.uri === 'string' && Object.hasOwn(images, image.uri) ? images[image.uri] : undefined;
+        if (given !== undefined) return Promise.resolve({ bytes: given.bytes, type: given.type });
         const decoded = typeof image.uri === 'string' ? decodeDataUri(image.uri) : undefined;
         if (decoded === undefined) return Promise.reject(new Error('The image is neither in a bufferView nor a data: URI'));
         return Promise.resolve({ bytes: decoded.bytes as Uint8Array<ArrayBuffer>, type: typeof image.mimeType === 'string' ? image.mimeType : decoded.type });
@@ -127,15 +140,16 @@ export function bitmapImages(parser: GLTFParser): GLTFLoaderPlugin {
 /**
  * Parses a GLB's bytes into a three.js object, with `GLTFLoader.parse` (no URL, so no fetch) and the `bitmapImages`
  * plug-in. The model is checked first (`inspectGlb`): one the frame cannot load rejects with a `ModelError` naming why
- * (`not_glb`, `draco`, `meshopt`, `ktx2`, `external_uri`), and one three.js cannot parse with `invalid_glb`. The
+ * (`not_glb`, `draco`, `meshopt`, `ktx2`, `external_uri`), and one three.js cannot parse with `invalid_glb`. An image
+ * the GLB names by `uri` is taken from `images` when it is there (a model asset's textures, read beside it). The
  * object is the file's default scene as it is: nothing is centred or scaled. Its animation clips are kept in
  * `userData.animations` for the clips of G3.9b
  */
-export async function parseModel(data: ArrayBuffer): Promise<Object3D> {
-    const inspection = inspectGlb(data);
+export async function parseModel(data: ArrayBuffer, images: ModelImages = {}): Promise<Object3D> {
+    const inspection = inspectGlb(data, Object.keys(images));
     if (!inspection.ok) throw new ModelError(inspection.refusal.code, inspection.refusal.detail);
     const loader = new GLTFLoader();
-    loader.register(bitmapImages);
+    loader.register((parser) => bitmapImages(parser, images));
     let gltf;
     try {
         gltf = await loader.parseAsync(data, '');

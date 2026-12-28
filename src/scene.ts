@@ -8,6 +8,7 @@ import { createGeometry, geometryParams } from './geometries.js';
 import { applyMaterial, materialParams } from './materials.js';
 import type { ReadMaterialToken } from './materials.js';
 import { ModelError, disposeModel, parseModel } from './models.js';
+import type { ModelImage } from './models.js';
 import { RepeatRows } from './instances.js';
 import { MapTextures, asksForMaps, releaseMaterialMaps, setMaterialMaps } from './textures.js';
 import type { MapTarget } from './textures.js';
@@ -556,11 +557,15 @@ export class SceneGraph {
      * parsed (`parseModel`: no URL, images decoded to `ImageBitmap`s) and the model is added to the node's group as it
      * is, so the node's `position`, `rotation` and `scale` place it. The same file again changes nothing; another file,
      * or none, frees the model drawn before (and aborts a read under way). An empty `src`, a failed read and a model
-     * that cannot be drawn are told to `onIssue`, and the node draws nothing
+     * that cannot be drawn are told to `onIssue`, and the node draws nothing. A model asset's `textures` (the GLB's image
+     * names to picture files) are read beside it and given to `parseModel`; a texture whose read fails is given no
+     * bytes, so the model draws without that image
      */
     private loadModel(entry: Entry): void {
-        const { path } = entry.tree;
-        const id = fileIdOf(entry.tree.properties.src);
+        const { path, properties } = entry.tree;
+        const textures = typeof properties.textures === 'object' && properties.textures !== null && !Array.isArray(properties.textures) ? Object.entries(properties.textures).filter(([, file]) => fileIdOf(file) !== undefined) : [];
+        const src = fileIdOf(properties.src);
+        const id = src && [src, ...textures.map(([name, file]) => `${name}=${fileIdOf(file)}`)].join('|');
         const current = this.models.get(path);
         if (current !== undefined && id !== undefined && current.id === id) return;
         this.unloadModel(path);
@@ -577,9 +582,20 @@ export class SceneGraph {
             load.done = true;
             onSettled?.();
         };
-        new Promise<ArrayBuffer>((resolve) => resolve(readFile(id, load.abort.signal))).then(
+        const read = (file: string): Promise<ArrayBuffer> => new Promise((resolve) => resolve(readFile(file, load.abort.signal)));
+        const images: Record<string, ModelImage> = {};
+        const pictures = Promise.all(
+            textures.map(([name, file]) => {
+                const type = String((file as Record<string, JsonValue>).type ?? '');
+                return read(fileIdOf(file) as string).then(
+                    (bytes) => void (images[name] = { bytes, type }),
+                    () => void (images[name] = { bytes: new ArrayBuffer(0), type })
+                );
+            })
+        );
+        read(src as string).then(
             (data) =>
-                parseModel(data).then(
+                pictures.then(() => parseModel(data, images)).then(
                     (model) => {
                         if (!wanted()) {
                             disposeModel(model);
@@ -673,7 +689,7 @@ export class SceneGraph {
                 return;
         }
         if (tree.kind === 'model') {
-            if (name === 'src') this.loadModel(entry);
+            if (name === 'src' || name === 'textures') this.loadModel(entry);
             return;
         }
         if (tree.kind === 'label3d') {
