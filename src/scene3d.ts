@@ -1350,7 +1350,8 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
         },
         boundsOf(path) {
             const box = worldBox(path);
-            return box === undefined ? undefined : { min: box.min.toArray() as Vector3Tuple, max: box.max.toArray() as Vector3Tuple };
+            const object = graph.objectOf(path);
+            return box === undefined ? undefined : { min: box.min.toArray() as Vector3Tuple, max: box.max.toArray() as Vector3Tuple, ...(object && { at: object.getWorldPosition(new Vector3()).toArray() as Vector3Tuple }) };
         },
         elementOf(path) {
             // G3.8: the proxy button of an interactive node that is drawn

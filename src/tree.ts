@@ -74,4 +74,6 @@ export type Vector3Tuple = readonly [number, number, number];
 export interface Bounds3d {
     readonly min: Vector3Tuple;
     readonly max: Vector3Tuple;
+    /** The node's origin in scene units; a repeat copy's bounds have none */
+    readonly at?: Vector3Tuple;
 }

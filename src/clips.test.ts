@@ -221,6 +221,29 @@ describe('ModelClips', () => {
         expect(part.position.toArray()).toEqual([0, 0, 0]);
     });
 
+    it('should play jumpAnimation in the air and duckAnimation ducking while a running game has the model so', () => {
+        // Arrange
+        const { clips } = clipsWith();
+        const { model, part } = animatedModel();
+        clips.attach(PATH, model);
+        clips.setReduced(true);
+        const node = (stance: string) => chair({ moveAnimation: 'slide', jumpAnimation: 'lift', duckAnimation: 'slide', stance, velocity: [0, 3, 0] });
+
+        // Act
+        clips.follow([node('air')], true);
+        clips.advance(0.5);
+        const air = part.position.toArray();
+        clips.follow([node('duck')], true);
+        clips.advance(0.5);
+        const duck = part.position.toArray();
+
+        // Assert
+        expect(air[1]).toBeCloseTo(1);
+        expect(air[0]).toBe(0);
+        expect(duck[0]).toBeGreaterThan(0);
+        expect(clips.playing).toBe(1);
+    });
+
     it('should show the first frame of a clip that is not playing yet with reduced motion', () => {
         // Arrange
         const { clips } = clipsWith();

@@ -50,11 +50,14 @@ export function unknownClipReason(name: string, clips: readonly AnimationClip[])
 }
 
 const wishOf = (node: Scene3dTree, game: boolean): ClipWish => {
-    const { animation, moveAnimation, playing, velocity, hidden, visible } = node.properties as Readonly<Record<string, JsonValue | undefined>>;
+    const { animation, moveAnimation, jumpAnimation, duckAnimation, duckMoveAnimation, stance, playing, velocity, hidden, visible } = node.properties as Readonly<Record<string, JsonValue | undefined>>;
     // A hidden model asks for no frame: its clip pauses where it is
     const shown = hidden !== true && visible !== false;
     const speed = Array.isArray(velocity) ? Math.hypot(...velocity.map((value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0))) : 0;
-    if (typeof moveAnimation === 'string' && moveAnimation !== '' && game && speed > MOVING_SPEED) return { name: moveAnimation, playing: shown, driven: true };
+    const moving = speed > MOVING_SPEED;
+    // What a running game drives: in the air its jump, ducking its duck (moving or still), else its walk while it moves
+    const driven = !game ? undefined : stance === 'air' ? jumpAnimation : stance === 'duck' ? (moving ? duckMoveAnimation ?? duckAnimation : duckAnimation) : moving ? moveAnimation : undefined;
+    if (typeof driven === 'string' && driven !== '') return { name: driven, playing: shown, driven: true };
     return {
         name: typeof animation === 'string' && animation !== '' ? animation : undefined,
         playing: playing === true && shown
@@ -65,8 +68,10 @@ const wishOf = (node: Scene3dTree, game: boolean): ClipWish => {
  * The clips of a scene's models, by the model node's path. A model's `animation` names its clip (unset or empty: the
  * file's first clip, so a file with one clip needs no name); while `playing` is true the clip loops, and `playing:
  * false` pauses it where it is. A name the file does not have is told once (`unknownClipReason`) and nothing plays.
- * While motion is reduced no clip plays and each clip shows its first frame, but for the `moveAnimation` of a model a
- * running game moves, which the player drives; turning it off plays them from there
+ * While a game runs, a model plays its `jumpAnimation` in the air (`stance` `air`), its `duckAnimation` ducking
+ * (`duckMoveAnimation` while it moves, if it has one) and its `moveAnimation` while it moves. While motion is reduced no
+ * clip plays and each clip shows its first frame, but for those a running game drives, which the player drives; turning
+ * it off plays them from there
  */
 export class ModelClips {
     private readonly models = new Map<string, ModelEntry>();
