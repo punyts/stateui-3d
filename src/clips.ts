@@ -23,6 +23,8 @@ const MOVING_SPEED = 0.05;
 interface ClipWish {
     readonly name: string | undefined;
     readonly playing: boolean;
+    /** True for the `moveAnimation` of a model a running game moves: the player drives it, so it plays with reduced motion too */
+    readonly driven?: boolean;
 }
 
 /** A drawn model and its mixer */
@@ -52,7 +54,7 @@ const wishOf = (node: Scene3dTree, game: boolean): ClipWish => {
     // A hidden model asks for no frame: its clip pauses where it is
     const shown = hidden !== true && visible !== false;
     const speed = Array.isArray(velocity) ? Math.hypot(...velocity.map((value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0))) : 0;
-    if (typeof moveAnimation === 'string' && moveAnimation !== '' && game && speed > MOVING_SPEED) return { name: moveAnimation, playing: shown };
+    if (typeof moveAnimation === 'string' && moveAnimation !== '' && game && speed > MOVING_SPEED) return { name: moveAnimation, playing: shown, driven: true };
     return {
         name: typeof animation === 'string' && animation !== '' ? animation : undefined,
         playing: playing === true && shown
@@ -63,7 +65,8 @@ const wishOf = (node: Scene3dTree, game: boolean): ClipWish => {
  * The clips of a scene's models, by the model node's path. A model's `animation` names its clip (unset or empty: the
  * file's first clip, so a file with one clip needs no name); while `playing` is true the clip loops, and `playing:
  * false` pauses it where it is. A name the file does not have is told once (`unknownClipReason`) and nothing plays.
- * While motion is reduced no clip plays and each clip shows its first frame; turning it off plays them from there
+ * While motion is reduced no clip plays and each clip shows its first frame, but for the `moveAnimation` of a model a
+ * running game moves, which the player drives; turning it off plays them from there
  */
 export class ModelClips {
     private readonly models = new Map<string, ModelEntry>();
@@ -109,7 +112,7 @@ export class ModelClips {
         for (const [path, entry] of this.models) {
             const was = before.get(path);
             const now = wishes.get(path);
-            if (was?.name !== now?.name || was?.playing !== now?.playing) this.refresh(path, entry);
+            if (was?.name !== now?.name || was?.playing !== now?.playing || was?.driven !== now?.driven) this.refresh(path, entry);
         }
     }
 
@@ -146,6 +149,8 @@ export class ModelClips {
     /** Brings a model's action in line with its node's wish and reduced motion */
     private refresh(path: string, entry: ModelEntry): void {
         const wish = this.wishes.get(path) ?? { name: undefined, playing: false };
+        // Reduced motion holds every clip but one a running game drives
+        const still = this.reduced && !wish.driven;
         const clip = wish.name === undefined ? entry.clips[0] : entry.clips.find((candidate) => candidate.name === wish.name);
         if (wish.name !== undefined && clip === undefined) {
             this.stop(entry);
@@ -156,7 +161,7 @@ export class ModelClips {
             return;
         }
         entry.reported = undefined;
-        if (clip === undefined || (entry.action?.getClip() !== clip && !wish.playing && !this.reduced)) {
+        if (clip === undefined || (entry.action?.getClip() !== clip && !wish.playing && !still)) {
             // No clip, or another clip named while not playing: the model shows its pose as loaded until it plays
             this.stop(entry);
             return;
@@ -164,7 +169,7 @@ export class ModelClips {
         if (entry.action?.getClip() !== clip) {
             const from = entry.action;
             const next = entry.mixer.clipAction(clip);
-            if (from !== undefined && !from.paused && wish.playing && !this.reduced) {
+            if (from !== undefined && !from.paused && wish.playing && !still) {
                 // A playing model blends from its clip into the next one; the first stays cached for the way back
                 next.reset().play();
                 from.crossFadeTo(next, CLIP_BLEND_SECONDS, false);
@@ -175,7 +180,7 @@ export class ModelClips {
             entry.action = next;
         }
         const action = entry.action!;
-        if (this.reduced) {
+        if (still) {
             // Reduced motion: the clip's first frame, still
             action.time = 0;
             action.paused = true;

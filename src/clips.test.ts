@@ -198,6 +198,29 @@ describe('ModelClips', () => {
         expect(part.position.x).toBeCloseTo(0.5);
     });
 
+    it('should play moveAnimation with reduced motion while a running game moves the model, and hold its animation still at rest', () => {
+        // Arrange
+        const { clips } = clipsWith();
+        const { model, part } = animatedModel();
+        clips.attach(PATH, model);
+        clips.setReduced(true);
+        const node = (velocity: JsonValue) => chair({ animation: 'slide', moveAnimation: 'lift', playing: true, velocity });
+
+        // Act
+        clips.follow([node([0, 0, 5])], true);
+        const playingWhileMoving = clips.playing;
+        clips.advance(0.5);
+        const moving = part.position.clone();
+        clips.follow([node([0, 0, 0])], true);
+        clips.advance(0.5);
+
+        // Assert
+        expect(playingWhileMoving).toBe(1);
+        expect(moving.y).toBeCloseTo(1);
+        expect(clips.playing).toBe(0);
+        expect(part.position.toArray()).toEqual([0, 0, 0]);
+    });
+
     it('should show the first frame of a clip that is not playing yet with reduced motion', () => {
         // Arrange
         const { clips } = clipsWith();
