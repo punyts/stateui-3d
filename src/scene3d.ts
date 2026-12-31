@@ -507,13 +507,14 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
     function playClips(): void {
         if (disposed || clipTask !== undefined || clips.playing === 0) return;
         clipTime = undefined;
+        // It runs with reduced motion too: then only the clip a running game drives plays (`clips.ts`)
         clipTask = scheduler.request((now) => {
             const seconds = clipTime === undefined ? 0 : Math.max(0, now - clipTime) / 1000;
             clipTime = now;
             if (clips.advance(seconds)) return true;
             clipTask = undefined;
             return false;
-        });
+        }, true);
     }
     /** The active camera the state last gave (its path and properties), to tell a change of it from a tween's */
     let stateCamera: string | undefined;

@@ -70,8 +70,8 @@ const MATERIAL_TOKENS_GZIP_BYTES = 93;
 const MODEL_TEXTURES_GZIP_BYTES = 190;
 /** A model's `moveAnimation` while its body moves, and the blend between its clips (2026-12-30): measured at 104 */
 const MOVE_CLIP_GZIP_BYTES = 104;
-/** A running game's `moveAnimation` played with reduced motion too (2026-12-31): measured at 22 */
-const DRIVEN_CLIP_GZIP_BYTES = 22;
+/** A running game's `moveAnimation` played with reduced motion too, its frames included (2026-12-31): measured at 75 */
+const DRIVEN_CLIP_GZIP_BYTES = 75;
 const GZIP_LIMIT =
     Math.floor(G3_1_GZIP_BYTES * 1.15) + GIZMO_GZIP_BYTES + MESH_PICK_GZIP_BYTES + MESH_MOVE_GZIP_BYTES + MAPS_MOTION_GZIP_BYTES + SKINNING_GZIP_BYTES + SCULPT_EXPORT_GZIP_BYTES + LOOKS_FUR_GZIP_BYTES + BONE_FOLLOW_GZIP_BYTES + LOOK_GZIP_BYTES + FUR_STRANDS_GZIP_BYTES + LOOK_EASE_GZIP_BYTES + ANIMATION_BLEND_GZIP_BYTES + ANIMATION_EVENTS_GZIP_BYTES + MATERIAL_TOKENS_GZIP_BYTES + MODEL_TEXTURES_GZIP_BYTES + MOVE_CLIP_GZIP_BYTES + DRIVEN_CLIP_GZIP_BYTES;
 

@@ -160,7 +160,7 @@ export function interpolate(from: TweenValue, to: TweenValue, p: number): TweenV
 
 /**
  * A frame task (G1.8b's `animate`): runs in every frame with the scheduler's time, and asks for the next frame by
- * giving back true. Tasks do not run while motion is reduced
+ * giving back true. Tasks do not run while motion is reduced, but for those requested to run always
  */
 export type FrameTask = (now: number) => boolean;
 
@@ -198,8 +198,11 @@ export interface Scheduler {
     cancel(key: string): void;
     /** The keys of the running tweens */
     keys(): IterableIterator<string>;
-    /** Adds a frame task (G1.8b) and asks for a frame; gives back a function that removes it */
-    request(task: FrameTask): () => void;
+    /**
+     * Adds a frame task (G1.8b) and asks for a frame; gives back a function that removes it. With `always` it runs while
+     * motion is reduced too (motion the user drives, such as a game's walk)
+     */
+    request(task: FrameTask, always?: boolean): () => void;
     /** True when no tween runs and no task waits: no frame is asked for */
     readonly idle: boolean;
     /** Resolves once no tween runs (at once when none does, and on `dispose`); frame tasks are not waited for */
@@ -228,6 +231,8 @@ export function createScheduler(host: SchedulerHost): Scheduler {
     const now = host.now ?? ((): number => globalThis.performance?.now() ?? Date.now());
     const tweens = new Map<string, Running>();
     const tasks = new Set<FrameTask>();
+    /** The tasks that run while motion is reduced too */
+    const always = new Set<FrameTask>();
     let handle: number | undefined;
     let reduced = false;
     let disposed = false;
@@ -240,7 +245,8 @@ export function createScheduler(host: SchedulerHost): Scheduler {
         for (const resolve of done) resolve();
     };
 
-    const wanted = (): boolean => !disposed && (tweens.size > 0 || (tasks.size > 0 && !reduced));
+    const runs = (task: FrameTask): boolean => !reduced || always.has(task);
+    const wanted = (): boolean => !disposed && (tweens.size > 0 || [...tasks].some(runs));
 
     const ask = (): void => {
         if (handle !== undefined || !wanted() || host.requestFrame === undefined) return;
@@ -258,7 +264,10 @@ export function createScheduler(host: SchedulerHost): Scheduler {
             if (p >= 1) tweens.delete(key);
             else tween.value = interpolate(tween.from, tween.to, tween.easing(Math.max(0, p)));
         }
-        if (!reduced) for (const task of [...tasks]) if (!task(at)) tasks.delete(task);
+        for (const task of [...tasks]) if (runs(task) && !task(at)) {
+            tasks.delete(task);
+            always.delete(task);
+        }
         host.onFrame(changed);
         ask();
         settle();
@@ -279,7 +288,8 @@ export function createScheduler(host: SchedulerHost): Scheduler {
                 handle = undefined;
                 if (ended.size > 0 && !disposed) host.onFrame(ended);
                 settle();
-            } else ask();
+            }
+            ask();
             return true;
         },
         tween(key, from, to, timing) {
@@ -304,12 +314,14 @@ export function createScheduler(host: SchedulerHost): Scheduler {
         keys() {
             return tweens.keys();
         },
-        request(task) {
+        request(task, runAlways = false) {
             if (disposed) return () => undefined;
             tasks.add(task);
+            if (runAlways) always.add(task);
             ask();
             return () => {
                 tasks.delete(task);
+                always.delete(task);
             };
         },
         get idle() {
@@ -326,6 +338,7 @@ export function createScheduler(host: SchedulerHost): Scheduler {
             handle = undefined;
             tweens.clear();
             tasks.clear();
+            always.clear();
             settle();
         }
     };

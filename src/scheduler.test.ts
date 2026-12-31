@@ -275,6 +275,28 @@ describe('createScheduler', () => {
         expect(scheduler.idle).toBe(true);
     });
 
+    it('should run a frame task requested to run always while motion is reduced', () => {
+        // Arrange
+        const { scheduler, tick } = fakeScheduler();
+        const times: number[] = [];
+        scheduler.setReduced(true);
+
+        // Act
+        scheduler.request((now) => {
+            times.push(now);
+            return times.length < 2;
+        }, true);
+        const askedForFrame = !scheduler.idle;
+        tick(10);
+        tick(10);
+        tick(10);
+
+        // Assert
+        expect(askedForFrame).toBe(true);
+        expect(times).toHaveLength(2);
+        expect(scheduler.idle).toBe(true);
+    });
+
     it('should stop on dispose and resolve what waits', async () => {
         // Arrange
         const { scheduler } = fakeScheduler();
