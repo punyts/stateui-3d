@@ -391,6 +391,8 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
     const readToken: ReadToken = options.readToken ?? ((name) => view?.getComputedStyle(host).getPropertyValue(name).trim() || undefined);
     // G3.9b: the clips of the models, played on the scheduler's frames while one plays
     const clips = new ModelClips({ onIssue: options.onIssue });
+    /** Whether the scene's game runs, from the last settings: a model plays its `moveAnimation` only then */
+    let gameRuns = false;
     // A model that settles draws again; `drawn()` waits until no model is loading
     const graph = new SceneGraph(resolve, createColorConverter(host.ownerDocument), {
         readFile: options.readFile,
@@ -1330,7 +1332,8 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
             cameraFromView(tree);
             // G3.9b: `animate` over the tweens, and the models' clips
             graph.sync(animations.follow(motion.apply(tree, (node) => node.kind === 'camera' && controls.gesturing)));
-            clips.follow(tree);
+            if (settings !== undefined) gameRuns = settings.playing === true;
+            clips.follow(tree, gameRuns);
             playClips();
             swingSprings();
             if (settings !== undefined) graph.applySettings(settings);

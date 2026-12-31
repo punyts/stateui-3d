@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **A model plays its `moveAnimation` while it moves in a game, and blends between clips.** While the scene's game runs (`Scene3dSettings.playing`) and the node's `velocity` is above 0.05, the model plays the clip `moveAnimation` names; at rest it plays `animation` as `playing` says. A playing model blends into its next clip over `CLIP_BLEND_SECONDS` (0.2 s) instead of cutting. The chunk gate rises by the 104 bytes it measured. Tests: `src/clips.test.ts` "should blend from one playing clip…", "should play moveAnimation while the model moves…", `runtime-chunk/build.test.ts`.
 - **A model reads its images from beside its GLB.** `parseModel(data, images?)` takes `{ [image uri]: { bytes, type } }`; `inspectGlb(data, given)` no longer refuses an external image whose uri is given, and the model node's `textures` (chunk files by image uri) are read and decoded with it. A texture that fails to read leaves that image blank. The chunk gate rises by the 190 bytes it measured. Tests: `src/glb.test.ts` "should accept an image outside the file whose uri names an image given beside it", `runtime-chunk/build.test.ts`.
 - **Licensed under Apache-2.0 instead of MIT.** Apache-2.0 is as permissive as MIT and adds a patent grant. Releases
   before this one remain under MIT.

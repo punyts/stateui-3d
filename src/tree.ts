@@ -56,6 +56,8 @@ export interface Scene3dSettings {
      * `scene3d` component passes the `color.text.base` token. Unset or unresolved is black
      */
     readonly labelColor?: JsonValue;
+    /** True while the scene's game runs (`play.running`): a model's `moveAnimation` plays only then, while it moves */
+    readonly playing?: boolean;
 }
 
 /**

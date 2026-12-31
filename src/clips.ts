@@ -10,7 +10,16 @@ import type { JsonValue, Scene3dTree } from './tree.js';
  * for no frame. Nothing is written to the store
  */
 
-/** What a `model` node asks of its clip: the clip's name (unset or empty: the file's first clip) and whether it plays */
+/** How long one clip blends into the next when a playing model changes clip, in seconds */
+export const CLIP_BLEND_SECONDS = 0.2;
+
+/** The speed at which a model with `moveAnimation` counts as moving, in units per second */
+const MOVING_SPEED = 0.05;
+
+/**
+ * What a `model` node asks of its clip: the clip's name (unset or empty: the file's first clip) and whether it plays.
+ * While the node moves (its `velocity`, which the game loop gives each frame) and it has `moveAnimation`, that clip plays
+ */
 interface ClipWish {
     readonly name: string | undefined;
     readonly playing: boolean;
@@ -38,12 +47,15 @@ export function unknownClipReason(name: string, clips: readonly AnimationClip[])
     return `unknown_clip: the file has no clip "${name}"; ${names.length === 0 ? 'it has no clips' : `its clips are ${names.join(', ')}`}`;
 }
 
-const wishOf = (node: Scene3dTree): ClipWish => {
-    const { animation, playing, hidden, visible } = node.properties as Readonly<Record<string, JsonValue | undefined>>;
+const wishOf = (node: Scene3dTree, game: boolean): ClipWish => {
+    const { animation, moveAnimation, playing, velocity, hidden, visible } = node.properties as Readonly<Record<string, JsonValue | undefined>>;
+    // A hidden model asks for no frame: its clip pauses where it is
+    const shown = hidden !== true && visible !== false;
+    const speed = Array.isArray(velocity) ? Math.hypot(...velocity.map((value) => (typeof value === 'number' && Number.isFinite(value) ? value : 0))) : 0;
+    if (typeof moveAnimation === 'string' && moveAnimation !== '' && game && speed > MOVING_SPEED) return { name: moveAnimation, playing: shown };
     return {
         name: typeof animation === 'string' && animation !== '' ? animation : undefined,
-        // A hidden model asks for no frame: its clip pauses where it is
-        playing: playing === true && hidden !== true && visible !== false
+        playing: playing === true && shown
     };
 };
 
@@ -82,12 +94,12 @@ export class ModelClips {
         this.refresh(path, entry);
     }
 
-    /** Takes the tree of an update: each model's `animation` and `playing` */
-    follow(tree: readonly Scene3dTree[]): void {
+    /** Takes the tree of an update: each model's `animation` and `playing`, and with `game` (a game runs) its `moveAnimation` while it moves */
+    follow(tree: readonly Scene3dTree[], game = false): void {
         const wishes = new Map<string, ClipWish>();
         const collect = (nodes: readonly Scene3dTree[]): void => {
             for (const node of nodes) {
-                if (node.kind === 'model') wishes.set(node.path, wishOf(node));
+                if (node.kind === 'model') wishes.set(node.path, wishOf(node, game));
                 if (node.kind !== 'repeat3d') collect(node.children);
             }
         };
@@ -150,9 +162,17 @@ export class ModelClips {
             return;
         }
         if (entry.action?.getClip() !== clip) {
-            this.stop(entry);
-            entry.action = entry.mixer.clipAction(clip);
-            entry.action.play();
+            const from = entry.action;
+            const next = entry.mixer.clipAction(clip);
+            if (from !== undefined && !from.paused && wish.playing && !this.reduced) {
+                // A playing model blends from its clip into the next one; the first stays cached for the way back
+                next.reset().play();
+                from.crossFadeTo(next, CLIP_BLEND_SECONDS, false);
+            } else {
+                this.stop(entry);
+                next.reset().play();
+            }
+            entry.action = next;
         }
         const action = entry.action!;
         if (this.reduced) {
@@ -166,7 +186,8 @@ export class ModelClips {
 
     private stop(entry: ModelEntry): void {
         if (entry.action === undefined) return;
-        entry.action.stop();
+        // Clips a blend left behind stop with it
+        entry.mixer.stopAllAction();
         entry.mixer.uncacheAction(entry.action.getClip(), entry.root);
         entry.action = undefined;
     }

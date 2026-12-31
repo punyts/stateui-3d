@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AnimationClip, Group, Object3D, VectorKeyframeTrack } from 'three';
 import { describe, expect, it } from 'vitest';
-import { ModelClips, unknownClipReason } from './clips.js';
+import { CLIP_BLEND_SECONDS, ModelClips, unknownClipReason } from './clips.js';
 import { parseModel } from './models.js';
 import type { Scene3dIssue } from './scene.js';
 import type { JsonValue, Scene3dTree } from './tree.js';
@@ -128,6 +128,51 @@ describe('ModelClips', () => {
         // Assert
         expect(part.position.x).toBeCloseTo(0);
         expect(part.position.y).toBeCloseTo(0.5);
+    });
+
+    it('should blend from one playing clip into the next over the blend time', () => {
+        // Arrange
+        const { clips } = clipsWith();
+        const { model, part } = animatedModel();
+        clips.attach(PATH, model);
+        clips.follow([chair({ animation: 'slide', playing: true })]);
+        clips.advance(0.5);
+
+        // Act
+        clips.follow([chair({ animation: 'lift', playing: true })]);
+        clips.advance(CLIP_BLEND_SECONDS / 2);
+        const midway = part.position.clone();
+        clips.advance(CLIP_BLEND_SECONDS);
+
+        // Assert
+        expect(midway.x).toBeGreaterThan(0.1);
+        expect(midway.y).toBeGreaterThan(0);
+        expect(part.position.x).toBeCloseTo(0);
+    });
+
+    it('should play moveAnimation while the model moves in a running game, and its animation at rest', () => {
+        // Arrange
+        const { clips } = clipsWith();
+        const { model, part } = animatedModel();
+        clips.attach(PATH, model);
+        const node = (velocity: JsonValue) => chair({ animation: 'slide', moveAnimation: 'lift', playing: true, velocity });
+
+        // Act
+        clips.follow([node([0, 0, 5])], true);
+        clips.advance(CLIP_BLEND_SECONDS + 0.25);
+        const moving = part.position.clone();
+        clips.follow([node([0, 0, 0])], true);
+        clips.advance(CLIP_BLEND_SECONDS + 0.01);
+        const resting = part.position.clone();
+        clips.follow([node([0, 0, 5])], false);
+        clips.advance(0.25);
+
+        // Assert
+        expect(moving.y).toBeGreaterThan(0);
+        expect(moving.x).toBeCloseTo(0);
+        expect(resting.x).toBeGreaterThan(0);
+        expect(resting.y).toBeCloseTo(0);
+        expect(part.position.y).toBeCloseTo(0);
     });
 
     it('should show the first frame, still, with reduced motion, and play from it when reduced motion is turned off', () => {
