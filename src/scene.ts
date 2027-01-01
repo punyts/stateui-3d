@@ -67,6 +67,61 @@ export interface Scene3dIssue {
  */
 export type ReadSceneFile = (id: string, signal: AbortSignal) => Promise<ArrayBuffer>;
 
+/**
+ * A `ReadSceneFile` that reads a file once while it is being read: the nodes that ask for a file already on its way
+ * share that read (each gets its own copy of the bytes), so a scene of many copies of one model or one texture fetches
+ * it once. The read stops only when every node that asked for it has stopped waiting
+ */
+export function sharedReads(readFile: ReadSceneFile): ReadSceneFile {
+    const reading = new Map<string, { readonly bytes: Promise<ArrayBuffer>; readonly abort: AbortController; waiting: number }>();
+    return (id, signal) => {
+        let read = reading.get(id);
+        if (read === undefined) {
+            const abort = new AbortController();
+            const bytes = new Promise<ArrayBuffer>((resolve) => resolve(readFile(id, abort.signal)));
+            const entry = { bytes, abort, waiting: 0 };
+            const done = (): void => void (reading.get(id) === entry && reading.delete(id));
+            bytes.then(done, done);
+            reading.set(id, entry);
+            read = entry;
+        }
+        const shared = read;
+        shared.waiting += 1;
+        return new Promise<ArrayBuffer>((resolve, reject) => {
+            let left = false;
+            /** Stops waiting, once; the read stops when it was the last one waiting and the bytes have not come */
+            const leave = (stopRead: boolean): void => {
+                if (left) return;
+                left = true;
+                signal.removeEventListener('abort', stop);
+                shared.waiting -= 1;
+                if (stopRead && shared.waiting === 0 && reading.get(id) === shared) {
+                    reading.delete(id);
+                    shared.abort.abort();
+                }
+            };
+            const stop = (): void => {
+                leave(true);
+                reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            };
+            if (signal.aborted) return stop();
+            signal.addEventListener('abort', stop, { once: true });
+            shared.bytes.then(
+                (bytes) => {
+                    if (left) return;
+                    leave(false);
+                    resolve(bytes.slice(0));
+                },
+                (error: unknown) => {
+                    if (left) return;
+                    leave(false);
+                    reject(error);
+                }
+            );
+        });
+    };
+}
+
 /** How the graph reads the files of the models and of the meshes' maps (G3.7c), and what it tells about them */
 export interface ModelHooks {
     /** Reads a model's or a map's file; without it every model or map with a file is a `file` issue `offline` */

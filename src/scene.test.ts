@@ -3,7 +3,7 @@ import type { MeshStandardMaterial } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { activeCamera } from './cameras.js';
 import { createColorConverter } from './materials.js';
-import { LIGHT_SCALE, SHADOW_MAP_SIZE, SceneGraph } from './scene.js';
+import { LIGHT_SCALE, SHADOW_MAP_SIZE, SceneGraph, sharedReads } from './scene.js';
 import type { JsonValue, Node3dKind, Scene3dTree } from './tree.js';
 
 function node(kind: Node3dKind, key: string, properties: Record<string, JsonValue> = {}, children: Scene3dTree[] = []): Scene3dTree {
@@ -348,5 +348,50 @@ describe('SceneGraph (Node, no WebGL)', () => {
         expect(scene.size).toBe(0);
         expect(scene.environment.children).toEqual([]);
         expect(scene.scene.fog).toBeNull();
+    });
+});
+
+describe('shared reads', () => {
+    it('should read a file once for the nodes that ask while it is on its way, give each its own bytes, and read it again after', async () => {
+        // Arrange
+        let finish: (bytes: ArrayBuffer) => void = () => undefined;
+        const readFile = vi.fn((_id: string, _signal: AbortSignal) => new Promise<ArrayBuffer>((resolve) => (finish = resolve)));
+        const read = sharedReads(readFile);
+
+        // Act
+        const first = read('knight', new AbortController().signal);
+        const second = read('knight', new AbortController().signal);
+        finish(new Uint8Array([1, 2, 3]).buffer);
+        const [a, b] = await Promise.all([first, second]);
+        void read('knight', new AbortController().signal);
+
+        // Assert
+        expect(readFile).toHaveBeenCalledTimes(2);
+        expect(new Uint8Array(a)).toEqual(new Uint8Array([1, 2, 3]));
+        expect(a).not.toBe(b);
+    });
+
+    it('should stop the read only when every node that asked has stopped waiting', async () => {
+        // Arrange
+        const signals: AbortSignal[] = [];
+        const read = sharedReads((_id, signal) => {
+            signals.push(signal);
+            return new Promise<ArrayBuffer>(() => undefined);
+        });
+        const one = new AbortController();
+        const two = new AbortController();
+        const first = read('cage', one.signal);
+        const second = read('cage', two.signal);
+
+        // Act
+        one.abort();
+        await expect(first).rejects.toBeDefined();
+        const stillReading = signals[0]?.aborted;
+        two.abort();
+        await expect(second).rejects.toBeDefined();
+
+        // Assert
+        expect(stillReading).toBe(false);
+        expect(signals[0]?.aborted).toBe(true);
     });
 });

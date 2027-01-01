@@ -16,7 +16,7 @@ import type { Rgb } from './motion.js';
 import { createRenderer } from './renderer.js';
 import { createScheduler } from './scheduler.js';
 import type { ReadToken } from './scheduler.js';
-import { SceneGraph, cameraTarget } from './scene.js';
+import { SceneGraph, cameraTarget, sharedReads } from './scene.js';
 import type { InstanceLayout } from './instances.js';
 import type { ReadSceneFile, Scene3dIssue } from './scene.js';
 import type { LabelHooks } from './labels.js';
@@ -395,7 +395,7 @@ export function createScene3d(host: Element, options: Scene3dOptions = {}): Scen
     let gameRuns = false;
     // A model that settles draws again; `drawn()` waits until no model is loading
     const graph = new SceneGraph(resolve, createColorConverter(host.ownerDocument), {
-        readFile: options.readFile,
+        readFile: options.readFile === undefined ? undefined : sharedReads(options.readFile),
         onIssue: options.onIssue,
         onSettled: () => invalidate(),
         readToken,
